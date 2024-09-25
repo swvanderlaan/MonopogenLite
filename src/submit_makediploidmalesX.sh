@@ -181,22 +181,24 @@ echo "  Input file................: $INPUT_FILE"
 echo "  Output file...............: $OUTPUT_FILE"
 echo "  Changes file..............: $CHANGES_FILE"
 echo "  Reverse file..............: $REVERSE_FILE"
+echo ""
 echo "  SLURM job name............: $SBATCH_JOB_NAME"
 echo "  SLURM CPUs................: $SBATCH_CPUS"
 echo "  SLURM memory..............: $SBATCH_MEM"
 echo "  SLURM time................: $SBATCH_TIME"
 echo "  SLURM mail type...........: $SBATCH_MAILTYPE"
 echo "  SLURM mail user...........: $SBATCH_MAILUSER"
+echo ""
 echo "  Verbosity.................: $VERBOSE"
 echo "  Version...................: $VERSION ($VERSION_DATE)"
 echo ""
-echo "Running makediploidmalesX..."
+echo "Running $VERSION_NAME..."
 python3 $MPG/src/makediploidmalesX.py --input-file $INPUT_FILE --output-file $OUTPUT_FILE ${CHANGES_FLAG} ${REVERSE_FLAG} ${VERBOSE:+--verbose}
 
 if [ \$? -eq 0 ]; then
-  echo "MakeDiploidMalesX finished successfully. Let's have a beer, buddy!"
+  echo "$VERSION_NAME finished successfully. Let's have a beer, buddy!"
 else
-  echo "MakeDiploidMalesX encountered an error."
+  echo "$VERSION_NAME encountered an error."
 fi
 
 mamba deactivate
