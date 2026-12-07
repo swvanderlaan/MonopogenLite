@@ -19,8 +19,8 @@
 
 # Version information
 VERSION_NAME = 'CellSNP VCF Merger'
-VERSION = '1.2.0'
-VERSION_DATE = '2025-06-03'
+VERSION = '1.2.1'
+VERSION_DATE = '2026-12-07'
 COPYRIGHT = 'Copyright 1979-2025. Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science.'
 COPYRIGHT_TEXT = '''
 The MIT License (MIT).
@@ -49,6 +49,7 @@ DESCRIPTION = f'Merges all *_cellSNP_sorted.cells.vcf.gz files from a given stud
 import os
 import sys
 import subprocess
+import shlex
 import logging
 from pathlib import Path
 import importlib
@@ -112,24 +113,29 @@ def setup_logger(logfilename, verbose=False, debug=False, output_dir=None):
 # --- Function to run shell commands ---
 def run_cmd(cmd, verbose=False, logger=None):
     """
-    Run a shell command and handle errors.
+    Run a command and handle errors.
+    The command is a list of arguments and runs without a shell, so file and study names cannot break or change
+    the command (previously an f-string with shell=True) -- 2026-12-07
     Arguments:
-        cmd (str): The shell command to run.
+        cmd (list): The command and its arguments, e.g. ["bcftools", "index", "-t", path].
         verbose (bool): If True, print the command before running it.
     Returns:
         None
     """
 
+    cmd = [str(c) for c in cmd]
     # Only log the command if logger is set to DEBUG level
     if logger and logger.isEnabledFor(logging.DEBUG):
-        logger.debug(f"Running command: {cmd}")
-    
+        logger.debug(f"Running command: {shlex.join(cmd)}")
+
     # Run the command using subprocess
-    result = subprocess.run(cmd, shell=True)
+    result = subprocess.run(cmd)
 
     # Check if the command was successful
     if result.returncode != 0:
-        print(f"[ERROR] Command failed: {cmd}", file=sys.stderr)
+        if logger:
+            logger.error(f"Command failed: {shlex.join(cmd)}")
+        print(f"[ERROR] Command failed: {shlex.join(cmd)}", file=sys.stderr)
         sys.exit(1)
 
 # --- Function to parse command-line arguments ---
@@ -195,15 +201,14 @@ def merge_all_studies(args):
     sorted_vcf = merged_output_dir / "MetaPlaqv2.cellSNP.AllStudies.merged.sorted.vcf.gz"
 
     logger.info("Merging all per-study merged VCF files into a single VCF...")
-    input_list = " ".join(f'"{str(f)}"' for f in vcf_files)
     with open(merged_output_dir / "AllStudies.input_vcfs.txt", "w") as f:
         f.write("\n".join(map(str, vcf_files)))
 
-    run_cmd(f"bcftools merge -O v -o {merged_vcf} {input_list}", verbose=args.verbose, logger=logger)
+    run_cmd(["bcftools", "merge", "-O", "v", "-o", merged_vcf, *vcf_files], verbose=args.verbose, logger=logger)
     logger.info("Sorting the merged VCF...")
-    run_cmd(f"bcftools sort -O z -o {sorted_vcf} {merged_vcf}", verbose=args.verbose, logger=logger)
+    run_cmd(["bcftools", "sort", "-O", "z", "-o", sorted_vcf, merged_vcf], verbose=args.verbose, logger=logger)
     logger.info("Indexing the sorted VCF file...")
-    run_cmd(f"bcftools index -t {sorted_vcf}", verbose=args.verbose, logger=logger)
+    run_cmd(["bcftools", "index", "-t", sorted_vcf], verbose=args.verbose, logger=logger)
 
     if args.clean_up:
         if merged_vcf.exists():
@@ -357,9 +362,9 @@ def main():
         
         # Run bcftools reheader
         logger.debug(f"Renaming sample in header {vcf} to {renamed_vcf} using {rename_txt}")
-        run_cmd(f"bcftools reheader -s {rename_txt} -o {renamed_vcf} {vcf}", verbose=args.verbose, logger=logger)
+        run_cmd(["bcftools", "reheader", "-s", rename_txt, "-o", renamed_vcf, vcf], verbose=args.verbose, logger=logger)
         # Index the renamed VCF
-        run_cmd(f"bcftools index -t {renamed_vcf}", verbose=args.verbose, logger=logger)
+        run_cmd(["bcftools", "index", "-t", renamed_vcf], verbose=args.verbose, logger=logger)
         if args.verbose:
             logger.info(f"Verbose mode -- Renamed VCF: {renamed_vcf} (original: {vcf})")
         renamed_vcf_files.append(renamed_vcf)
@@ -377,18 +382,17 @@ def main():
             logger.info(f"Verbose mode -- Sorted VCF will be saved as: {sorted_vcf}")
 
     # Create the input list for bcftools merge
-    input_list = " ".join(f'"{str(f)}"' for f in vcf_files)
     # Save the input list to a file
     with open(output_dir / f"{study_name_used}.input_vcfs.txt", "w") as f:
         f.write("\n".join(map(str, vcf_files)))
-    logger.debug(f"Input list for bcftools merge: {input_list}")
+    logger.debug(f"Input list for bcftools merge: {' '.join(map(str, vcf_files))}")
     # Run bcftools merge, sort, and index
     logger.info(f"Merging VCF files...")
-    run_cmd(f"bcftools merge -O v -o {merged_vcf} {input_list}", verbose=args.verbose, logger=logger)
+    run_cmd(["bcftools", "merge", "-O", "v", "-o", merged_vcf, *vcf_files], verbose=args.verbose, logger=logger)
     logger.info(f"Sorting the merged VCF...")
-    run_cmd(f"bcftools sort -O z -o {sorted_vcf} {merged_vcf}", verbose=args.verbose, logger=logger)
+    run_cmd(["bcftools", "sort", "-O", "z", "-o", sorted_vcf, merged_vcf], verbose=args.verbose, logger=logger)
     logger.info(f"Indexing the sorted VCF file...")
-    run_cmd(f"bcftools index -t {sorted_vcf}", verbose=args.verbose, logger=logger)
+    run_cmd(["bcftools", "index", "-t", sorted_vcf], verbose=args.verbose, logger=logger)
 
     # Optionally clean up. If you want to remove the merged VCF file after sorting and indexing
     if merged_vcf.exists() and args.clean_up:

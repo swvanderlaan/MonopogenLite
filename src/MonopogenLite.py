@@ -41,6 +41,7 @@ import argparse # parser for command-line options, arguments and sub-commands
 import sys # system-specific parameters and functions
 import os # operating system dependent functionality
 import logging # logging module
+import re # regular expressions; checks sample IDs
 import shlex # quote the command line for the job script header
 import shutil # shutil.which() looks programs up on PATH
 from datetime import datetime
@@ -57,7 +58,7 @@ from germline import *
 
 # Version and license information
 VERSION_NAME = 'MonopogenLite'
-VERSION = '1.4.15'
+VERSION = '1.4.16'
 VERSION_DATE = '2026-12-07'
 COPYRIGHT = 'Copyright 1979-2026. Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science.'
 COPYRIGHT_TEXT = '''
@@ -292,10 +293,30 @@ def find_tools(args):
 #         commands.append((sampleID, command))
 #     return commands
 
+# Quoting and file names -- 2026-12-07
+# Every path and region in the generated commands is quoted with shlex.quote(), so paths with spaces or shell
+# characters cannot break or change the commands. A region is written 'chr1:1-50000' in bcftools commands and logs,
+# and 'chr1_1-50000' in file names (region_file_tag()), because colons in file names cause trouble in some tools.
+# A whole chromosome keeps its name, e.g. monopogen_chr1_sorted.vcf.gz.
+q = shlex.quote
+
+def region_file_tag(region):
+    """
+    Return the region as used in file names: 'chr1' stays 'chr1', 'chr1:1-50000' becomes 'chr1_1-50000'.
+    Args:
+        region (str): Region as returned by read_regions_for_chromosome().
+    """
+    return region.replace(":", "_")
+
+def region_vcf(out, region, suffix=".vcf.gz"):
+    """Return the path of a germline output file of a region, e.g. OUT/monopogen_chr1_1-50000.vcf.gz."""
+    return f"{out}/monopogen_{region_file_tag(region)}{suffix}"
+
 # Function to write a job script for germline variant calling
-def write_job_script(jobid, command, out_path, version=VERSION, verbose=False):
-    script_path = out_path / f"runGermline_{jobid}.sh"
-    vcf_file_name = f"{out_path}/monopogen_{jobid}"
+def write_job_script(region, command, out_path, version=VERSION, verbose=False):
+    tag = region_file_tag(region)
+    script_path = out_path / f"runGermline_{tag}.sh"
+    vcf_file_name = f"{out_path}/monopogen_{tag}"
     vcf_extension = ".vcf.gz"
     # pipefail and '|| exit 1' make the script exit with an error when any step fails, so the failure is
     # reported instead of the script ending successfully; sorting/indexing is part of the command -- 2026-11-09
@@ -305,19 +326,19 @@ def write_job_script(jobid, command, out_path, version=VERSION, verbose=False):
     created = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     command_line = shlex.join(sys.argv).replace("\n", " ")
     slurm_script_content = f"""#!/bin/bash
-# {VERSION_NAME} v{version} -- germline job for {jobid}
+# {VERSION_NAME} v{version} -- germline job for {region}
 # Created: {created}
 # Command: {command_line}
 echo "{label} Start time: $(date)"
-echo "{label} Running job: {jobid}"
+echo "{label} Running job: {region}"
 
 source ~/.bashrc
 micromamba activate monopogen
 set -o pipefail
 
-{command} || {{ echo "{label} Job {jobid} FAILED: $(date)"; exit 1; }}
+{command} || {{ echo "{label} Job {region} FAILED: $(date)"; exit 1; }}
 
-#rm {vcf_file_name}{vcf_extension} {vcf_file_name}.gp{vcf_extension} {vcf_file_name}.phased{vcf_extension}
+#rm {q(vcf_file_name + vcf_extension)} {q(vcf_file_name + ".gp" + vcf_extension)} {q(vcf_file_name + ".phased" + vcf_extension)}
 
 echo "{label} End time: $(date)"
 """
@@ -337,37 +358,38 @@ def write_slurm_script(path, content, verbose=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as f:
         f.write(content)
-    # Make the script executable.
-    os.system(f'chmod +x {path}')
+    # Make the script executable; os.chmod instead of os.system('chmod +x ...') -- 2026-12-07
+    os.chmod(path, os.stat(path).st_mode | 0o111)
     if verbose:
         logger.info(f"  - SLURM script written to: {path}")
 
 # Function to generate bcftools command for mpileup and filtering
-def generate_bcftools_command(bam_filter, jobid, reference, out):
+def generate_bcftools_command(bam_filter, region, reference, out):
     """
     Generate the bcftools command for mpileup and filtering.
     Args:
         bam_filter (str): Path to the list of BAM files.
-        jobid (str): Region to process: 'chrN' (whole chromosome) or 'chrN:start-end'.
+        region (str): Region to process: 'chrN' (whole chromosome) or 'chrN:start-end'.
         reference (str): Path to the reference genome FASTA file.
         out (str): Output directory where the VCF file will be saved.
     """
     # mpileup only computes the genotype likelihoods (PL); bcftools call computes the genotypes from them.
+    bcf = q(bcftools)
     return (
-        f"{bcftools} mpileup -b {bam_filter} --fasta-ref {reference} --regions {jobid} --min-MQ 20 --min-BQ 20 --annotate FORMAT/DP "
-        f"| {bcftools} call -mv -Ou  " 
-        f"| {bcftools} norm -m-both --rm-dup both --check-ref wx --fasta-ref {reference} "
-        f"| {bcftools} annotate --set-id '%CHROM:%POS:%REF:%ALT' "
-        f"| {bcftools} filter --exclude 'ALT !~ \"^[ATGC]$\"' "
-        f"| {bcftools} +fill-tags -Oz -o {out}/monopogen_{jobid}.vcf.gz")
+        f"{bcf} mpileup -b {q(str(bam_filter))} --fasta-ref {q(reference)} --regions {q(region)} --min-MQ 20 --min-BQ 20 --annotate FORMAT/DP "
+        f"| {bcf} call -mv -Ou "
+        f"| {bcf} norm -m-both --rm-dup both --check-ref wx --fasta-ref {q(reference)} "
+        f"| {bcf} annotate --set-id '%CHROM:%POS:%REF:%ALT' "
+        f"| {bcf} filter --exclude 'ALT !~ \"^[ATGC]$\"' "
+        f"| {bcf} +fill-tags -Oz -o {q(region_vcf(out, region))}")
 
 # Function to generate Beagle command for genotype probabilities
 # The gl= input and out= paths were corrected on 2026-01-24 (Damian), so the phasing step reads the output of this step.
-def generate_beagle_cmd_gp(jobid, out, imputation_vcf, chrom, beagle_threads):
+def generate_beagle_cmd_gp(region, out, imputation_vcf, chrom, beagle_threads):
     """
     Generate the Beagle command for genotype probabilities.
     Args:
-        jobid (str): Region to process: 'chrN' or 'chrN:start-end'.
+        region (str): Region to process: 'chrN' or 'chrN:start-end'.
         out (str): Output directory where the genotype probabilities will be saved.
         imputation_vcf (str): Path to the imputation panel VCF file.
         chrom (str): Chromosome to process.
@@ -375,18 +397,18 @@ def generate_beagle_cmd_gp(jobid, out, imputation_vcf, chrom, beagle_threads):
     """
 
     return (
-        f"{java} -Xmx20g -jar {beagle} gl={out}/monopogen_{jobid}.vcf.gz ref={imputation_vcf} "
-        f"chrom={chrom} out={out}/monopogen_{jobid}.gp impute=false modelscale=2 "
+        f"{q(java)} -Xmx20g -jar {q(beagle)} {q('gl=' + region_vcf(out, region))} {q(f'ref={imputation_vcf}')} "
+        f"{q(f'chrom={chrom}')} {q('out=' + region_vcf(out, region, '.gp'))} impute=false modelscale=2 "
         f"nthreads={beagle_threads} gprobs=true niterations=0"
     )
 
 # Function to generate Beagle command for genotype phasing
 # The gt= input and out= paths were corrected on 2026-01-24 (Damian): gt= is the .gp.vcf.gz written by generate_beagle_cmd_gp().
-def generate_beagle_cmd_gt(jobid, out, imputation_vcf, chrom, beagle_threads):
+def generate_beagle_cmd_gt(region, out, imputation_vcf, chrom, beagle_threads):
     """
     Generate the Beagle command for genotype phasing.
     Args:
-        jobid (str): Region to process: 'chrN' or 'chrN:start-end'.
+        region (str): Region to process: 'chrN' or 'chrN:start-end'.
         out (str): Output directory where the phased genotypes will be saved.
         imputation_vcf (str): Path to the imputation panel VCF file.
         chrom (str): Chromosome to process.
@@ -394,8 +416,8 @@ def generate_beagle_cmd_gt(jobid, out, imputation_vcf, chrom, beagle_threads):
     """
 
     return (
-        f"{java} -Xmx20g -jar {beagle} gt={out}/monopogen_{jobid}.gp.vcf.gz ref={imputation_vcf} "
-        f"chrom={chrom} out={out}/monopogen_{jobid}.phased impute=false modelscale=2 "
+        f"{q(java)} -Xmx20g -jar {q(beagle)} {q('gt=' + region_vcf(out, region, '.gp.vcf.gz'))} {q(f'ref={imputation_vcf}')} "
+        f"{q(f'chrom={chrom}')} {q('out=' + region_vcf(out, region, '.phased'))} impute=false modelscale=2 "
         f"nthreads={beagle_threads} gprobs=true niterations=0"
     )
 
@@ -449,6 +471,9 @@ def generate_beagle_cmd_gt(jobid, out, imputation_vcf, chrom, beagle_threads):
 #     samples = [{"bam": bam} for bam in sorted(sample_set)]
 #     return samples
 
+# Sample IDs: letters, digits, '.', '_' and '-', not starting with '.' or '-' -- 2026-12-07
+SAMPLE_ID_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+
 # Chromosomes MonopogenLite can call; the imputation panel covers 1-22 and X -- 2026-11-09
 SUPPORTED_CHROMOSOMES = [str(n) for n in range(1, 23)] + ["X"]
 
@@ -468,11 +493,15 @@ def read_regions_for_chromosome(region_file, chromosome):
     """
     Return the regions of one chromosome in the region file, as 'chrN' or 'chrN:start-end'.
     Lines are 'chromosome' or 'chromosome,start,end'; blank lines and lines starting with '#' are skipped.
+    Every line of the file is checked, not only those of this chromosome, so a mistake is found by the first
+    task instead of only by the task of that chromosome. This is the only check of the region file; the separate
+    check in validate_user_setting_germline() is disabled -- 2026-12-07
     Args:
         region_file (str): Path to the region file.
         chromosome (str): Chromosome as returned by normalize_chromosome().
     """
     regions = []
+    unsupported = set()
     with open(region_file) as f_in:
         for line_number, line in enumerate(f_in, start=1):
             line = line.strip()
@@ -482,12 +511,32 @@ def read_regions_for_chromosome(region_file, chromosome):
             if len(record) not in (1, 3):
                 fail(f"Line {line_number} of the region file [{region_file}] should have 1 column (chromosome) "
                       f"or 3 comma-delimited columns (chromosome,start,end): [{line}].")
-            if normalize_chromosome(record[0]) != chromosome:
+            # Start and end must be whole numbers with 1 <= start <= end; they end up in the job commands -- 2026-12-07
+            if len(record) == 3:
+                start, end = record[1], record[2]
+                if not (start.isdigit() and end.isdigit()) or int(start) < 1 or int(start) > int(end):
+                    fail(f"Line {line_number} of the region file [{region_file}]: start and end must be whole numbers "
+                         f"with 1 <= start <= end: [{line}].")
+            line_chromosome = normalize_chromosome(record[0])
+            if line_chromosome is None:
+                unsupported.add(record[0])
+                continue
+            if line_chromosome != chromosome:
                 continue
             if len(record) == 1:
-                regions.append(f"chr{chromosome}")
+                region = f"chr{chromosome}"
             else:
-                regions.append(f"chr{chromosome}:{record[1]}-{record[2]}")
+                region = f"chr{chromosome}:{int(record[1])}-{int(record[2])}"
+            # The same region twice would write the same files twice -- 2026-12-07
+            if region in regions:
+                fail(f"Line {line_number} of the region file [{region_file}] repeats the region {region}.")
+            regions.append(region)
+    if unsupported:
+        logger.warning(f"The region file [{region_file}] has lines for chromosome(s) MonopogenLite does not call "
+                       f"(only 1-22 and X); these lines are ignored: {', '.join(sorted(unsupported))}.")
+    if f"chr{chromosome}" in regions and len(regions) > 1:
+        logger.warning(f"The region file [{region_file}] lists the whole chr{chromosome} and also parts of it; "
+                       f"these overlap, so variants in the parts are called twice.")
     return regions
 
 def build_chromosome_bam_list(out, preprocess_dir, chrom_label):
@@ -685,13 +734,14 @@ def germline(args):
 
         # Compose the steps requested with --step; one job per region -- 2026-11-09
         # The unphased VCF is sorted and indexed right after calling, so it is kept even if phasing fails.
-        unphased_vcf = f"{out_path}/monopogen_{jobid}.vcf.gz"
-        sorted_vcf = f"{out_path}/monopogen_{jobid}_sorted.vcf.gz"
-        cmd_sort = f"{bcftools} sort {unphased_vcf} -Oz -o {sorted_vcf} && {bcftools} index -t {sorted_vcf}"
+        # File names use the region's file tag (chr1_1-50000), see region_file_tag(); paths are quoted -- 2026-12-07
+        unphased_vcf = region_vcf(out_path, jobid)
+        sorted_vcf = region_vcf(out_path, jobid, "_sorted.vcf.gz")
+        cmd_sort = f"{q(bcftools)} sort {q(unphased_vcf)} -Oz -o {q(sorted_vcf)} && {q(bcftools)} index -t {q(sorted_vcf)}"
 
         # Beagle stops with an error on a VCF without variants; skip phasing for such a region instead of failing the job.
         def unless_no_variants(cmd):
-            return (f'if [ -z "$({bcftools} view -H {unphased_vcf} | head -n 1)" ]; '
+            return (f'if [ -z "$({q(bcftools)} view -H {q(unphased_vcf)} | head -n 1)" ]; '
                     f'then echo "No variants called in {jobid}; skipping Beagle."; else {cmd}; fi')
 
         step_commands = {
@@ -701,7 +751,7 @@ def germline(args):
             "all": [cmd1, cmd_sort, unless_no_variants(f"{cmd3} && {cmd5}")],
         }
         required_input = {"varProb": unphased_vcf,
-                          "varPhasing": f"{out_path}/monopogen_{jobid}.gp.vcf.gz"}.get(args.step)
+                          "varPhasing": region_vcf(out_path, jobid, ".gp.vcf.gz")}.get(args.step)
         if required_input and not args.norun and not Path(required_input).is_file():
             fail(f"--step {args.step} needs [{required_input}], which does not exist. Run the previous step first.")
         full_cmd = " && ".join(step_commands[args.step])
@@ -711,7 +761,7 @@ def germline(args):
         script_path = write_job_script(jobid, full_cmd, out_path, version=VERSION, verbose=args.verbose)
         # Each job writes its output to its own log in OUT/logs/jobs/ (see run_job()) -- 2026-12-07
         joblst.append({"jobid": jobid, "script": script_path,
-                       "log": str(out_path.resolve() / "logs" / "jobs" / f"runGermline_{jobid}.log")})
+                       "log": str(out_path.resolve() / "logs" / "jobs" / f"runGermline_{region_file_tag(jobid)}.log")})
 
     log_settings(args, beagle_threads)
     if args.norun:
@@ -884,25 +934,44 @@ def preProcess(args):
     # prepare_output_dirs(args.out, ['preprocess', 'scripts'], verbose=args.verbose)
     Path(args.out).mkdir(parents=True, exist_ok=True)
 
-    sample = []
-    # Check the existence of the bam files -- 2024-09-17
+    # Read and check the list of BAM files once -- 2026-12-07
+    # Blank lines and lines starting with '#' are skipped (a blank line used to stop the run with a confusing
+    # error). Sample IDs may only contain letters, digits, '.', '_' and '-': they become part of file paths and
+    # of the read group, so e.g. '../x' or a space cannot write outside the output folder or break a command.
+    # A sample ID listed twice stops the run: its filtered BAMs would silently overwrite the first one's.
+    samples = []  # [sample ID, BAM path] per sample
+    first_line_of = {}
     if args.verbose:
         logger.info(f"> Checking the existence of the bam files.")
     with open(args.bamFile) as f_in:
-        for line in f_in:
-            record = line.strip().split(",")
-            sample.append(record[0])
-            if args.verbose:
-                logger.info(f"> Checking sample {record[0]}")
-            logger.debug("Checking sample {}".format(record[0]))
+        for line_number, line in enumerate(f_in, start=1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            record = [field.strip() for field in line.split(",")]
             if len(record) != 2:
-                fail(f"Line with sample name '{record[0]}' does not have exactly 2 comma-delimited columns!")
-            bam_path = Path(record[1])
+                fail(f"Line {line_number} of [{args.bamFile}] does not have exactly 2 comma-delimited columns "
+                     f"(sample ID, BAM path): [{line}].")
+            sample_id, bam = record
+            if args.verbose:
+                logger.info(f"> Checking sample {sample_id}")
+            if not SAMPLE_ID_PATTERN.fullmatch(sample_id):
+                fail(f"Line {line_number} of [{args.bamFile}]: sample ID [{sample_id}] may only contain letters, digits, "
+                     f"'.', '_' and '-', and must not start with '.' or '-'.")
+            if sample_id in first_line_of:
+                fail(f"Sample ID [{sample_id}] is listed twice in [{args.bamFile}], on lines {first_line_of[sample_id]} "
+                     f"and {line_number}; its filtered BAMs would overwrite each other.")
+            first_line_of[sample_id] = line_number
+            bam_path = Path(bam)
             if not bam_path.is_file():
-                fail(f"BAM file '{record[1]}' cannot be found!")
+                fail(f"BAM file '{bam}' cannot be found!")
             # Accept both index conventions: file.bam.bai and file.bai -- 2026-11-09
             if not Path(str(bam_path) + ".bai").is_file() and not bam_path.with_suffix(".bai").is_file():
-                fail(f"BAM index for '{record[1]}' is missing (looked for '{bam_path}.bai' and '{bam_path.with_suffix('.bai')}')!")
+                fail(f"BAM index for '{bam}' is missing (looked for '{bam_path}.bai' and '{bam_path.with_suffix('.bai')}')!")
+            samples.append(record)
+    if not samples:
+        fail(f"The list of bam file(s) [{args.bamFile}] has no samples.")
+    sample = [record[0] for record in samples]  # sample IDs, used by the disabled BAM list code below
 
     # Handle UMI collapse and UMI tag -- 2024-09-18
     if args.umi_collapse:
@@ -917,84 +986,82 @@ def preProcess(args):
     # A list of bam files for each sample is expected
     # sample1, /path/to/sample1.bam
     # sample2, /path/to/sample2.bam
-    with open(args.bamFile) as f_in:
-        for line in f_in:
-            record = line.strip().split(",")
-            if args.verbose:
-                logger.info(f"> PreProcessing sample {record[0]}")
-            logger.debug("PreProcessing sample {}".format(record[0]))
-            # Process chromosome 1-22 -- 2024-09-16
-            if args.verbose:
-                logger.info(f"  - Processing chromosomes 1-22, X...")
-            for chrom in range(1, 23):
-                if args.debug:
-                    logger.debug(f"chromosome [{chrom}]")
-                para_single = dict(
-                    chrom="chr" + str(chrom), # Add the chromosome number to the chromosome name, make strings of the numbers
-                    out=str(Path(args.out)),
-                    sample_id=record[0], # record[0] is the sample ID and this assigned here
-                    bamFile=record[1], # record[1] is the path to the bam file and this assigned here
-                    max_mismatch=args.max_mismatch,
-                    samtools=samtools,
-                    platform_library=args.platform_library,
-                    verbose=args.verbose,
-                    debug=args.debug,
-                    min_read_length=args.min_read_length,
-                    umi_collapse=umi_collapse,  # Pass umi_collapse flag
-                    umi_tag=umi_tag  # Pass umi_tag if provided
-                )
-                para_lst.append(para_single)
+    for record in samples:  # [sample ID, BAM path], checked above -- 2026-12-07
+        if args.verbose:
+            logger.info(f"> PreProcessing sample {record[0]}")
+        logger.debug("PreProcessing sample {}".format(record[0]))
+        # Process chromosome 1-22 -- 2024-09-16
+        if args.verbose:
+            logger.info(f"  - Processing chromosomes 1-22, X...")
+        for chrom in range(1, 23):
+            if args.debug:
+                logger.debug(f"chromosome [{chrom}]")
+            para_single = dict(
+                chrom="chr" + str(chrom), # Add the chromosome number to the chromosome name, make strings of the numbers
+                out=str(Path(args.out)),
+                sample_id=record[0], # record[0] is the sample ID and this assigned here
+                bamFile=record[1], # record[1] is the path to the bam file and this assigned here
+                max_mismatch=args.max_mismatch,
+                samtools=samtools,
+                platform_library=args.platform_library,
+                verbose=args.verbose,
+                debug=args.debug,
+                min_read_length=args.min_read_length,
+                umi_collapse=umi_collapse,  # Pass umi_collapse flag
+                umi_tag=umi_tag  # Pass umi_tag if provided
+            )
+            para_lst.append(para_single)
 
-                # # --- Quick read count --- ADDED by Damian, made with ChatGPT.
-                # bam_path = record[1]
-                # try:
-                #     bamfile = pysam.AlignmentFile(bam_path, "rb")
-                #     read_count = bamfile.count(
-                #         contig="chr" + str(chrom))
-                #     bamfile.close()
-                #     print(
-                #         f"BAM {bam_path} has {read_count} reads on chromosome chr{chrom}")
-                #     # Here we call count_and_filter_reads for each BAM file, which already logs stats
-                #     count_and_filter_reads(bam_path, args.max_mismatch,
-                #                            args.min_read_length)
-                # except ValueError as e:
-                #     print(
-                #         f"Could not count reads for chr{chrom} in BAM {bam_path}: {e}")
+            # # --- Quick read count --- ADDED by Damian, made with ChatGPT.
+            # bam_path = record[1]
+            # try:
+            #     bamfile = pysam.AlignmentFile(bam_path, "rb")
+            #     read_count = bamfile.count(
+            #         contig="chr" + str(chrom))
+            #     bamfile.close()
+            #     print(
+            #         f"BAM {bam_path} has {read_count} reads on chromosome chr{chrom}")
+            #     # Here we call count_and_filter_reads for each BAM file, which already logs stats
+            #     count_and_filter_reads(bam_path, args.max_mismatch,
+            #                            args.min_read_length)
+            # except ValueError as e:
+            #     print(
+            #         f"Could not count reads for chr{chrom} in BAM {bam_path}: {e}")
 
-            # Process chromosome X -- 2024-09-17
-            for chrom in ["X"]:
-                if args.debug:
-                    logger.debug(f"chromosome [{chrom}]")
-                para_single = dict(
-                    chrom="chr" + chrom, # Add the chromosome number to the chromosome name
-                    out=str(Path(args.out)),
-                    sample_id=record[0], # record[0] is the sample ID and this assigned here
-                    bamFile=record[1], # record[1] is the path to the bam file and this assigned here
-                    max_mismatch=args.max_mismatch,
-                    samtools=samtools,
-                    platform_library=args.platform_library,
-                    verbose=args.verbose,
-                    debug=args.debug,
-                    min_read_length=args.min_read_length,
-                    umi_collapse=umi_collapse,  # Pass umi_collapse flag
-                    umi_tag=umi_tag  # Pass umi_tag if provided
-                )
-                para_lst.append(para_single)
+        # Process chromosome X -- 2024-09-17
+        for chrom in ["X"]:
+            if args.debug:
+                logger.debug(f"chromosome [{chrom}]")
+            para_single = dict(
+                chrom="chr" + chrom, # Add the chromosome number to the chromosome name
+                out=str(Path(args.out)),
+                sample_id=record[0], # record[0] is the sample ID and this assigned here
+                bamFile=record[1], # record[1] is the path to the bam file and this assigned here
+                max_mismatch=args.max_mismatch,
+                samtools=samtools,
+                platform_library=args.platform_library,
+                verbose=args.verbose,
+                debug=args.debug,
+                min_read_length=args.min_read_length,
+                umi_collapse=umi_collapse,  # Pass umi_collapse flag
+                umi_tag=umi_tag  # Pass umi_tag if provided
+            )
+            para_lst.append(para_single)
 
-                # # --- Quick read count --- ADDED by Damian, made with ChatGPT.
-                # bam_path = record[1]
-                # try:
-                #     bamfile = pysam.AlignmentFile(bam_path, "rb")
-                #     read_count = bamfile.count(contig="chr" + chrom)
-                #     bamfile.close()
-                #     print(
-                #         f"BAM {bam_path} has {read_count} reads on chromosome chr{chrom}")
-                #     # Here we call count_and_filter_reads for each BAM file, which already logs stats
-                #     count_and_filter_reads(bam_path, args.max_mismatch,
-                #                            args.min_read_length)
-                # except ValueError as e:
-                #     print(
-                #         f"Could not count reads for chr{chrom} in BAM {bam_path}: {e}")
+            # # --- Quick read count --- ADDED by Damian, made with ChatGPT.
+            # bam_path = record[1]
+            # try:
+            #     bamfile = pysam.AlignmentFile(bam_path, "rb")
+            #     read_count = bamfile.count(contig="chr" + chrom)
+            #     bamfile.close()
+            #     print(
+            #         f"BAM {bam_path} has {read_count} reads on chromosome chr{chrom}")
+            #     # Here we call count_and_filter_reads for each BAM file, which already logs stats
+            #     count_and_filter_reads(bam_path, args.max_mismatch,
+            #                            args.min_read_length)
+            # except ValueError as e:
+            #     print(
+            #         f"Could not count reads for chr{chrom} in BAM {bam_path}: {e}")
 
     # Run the BamFilter function in parallel for each chromosome from the germline.py module -- 2024-09-16
     # The initializer attaches the log file in each worker, so BamFilter messages reach --logfile -- 2026-11-09

@@ -2,6 +2,19 @@
 
 All notable changes to `MonopogenLite` will be documented in this file.
 
+## 🛠️ v1.4.16 -- 2026-12-07
+### Input checks
+- 🔒 `germline`: Every line of the region file is checked, not only those of the requested chromosome: start and end must be whole numbers with 1 ≤ start ≤ end. Previously they were not checked and ended up unquoted in the job scripts, so a line like `chr1,1,100;rm -rf ~` would have run `rm -rf ~`. A region listed twice stops the run (it would write the same files twice). Lines for chromosomes other than 1-22 and X are ignored with one warning instead of silently, and listing a whole chromosome together with parts of it gives a warning (they overlap).
+- 🧹 The region file is checked once, by `read_regions_for_chromosome()`; the separate check in `germline.py` `validate_user_setting_germline()` is disabled (kept as comments while testing).
+- 🔒 `preProcess`: The `--bamFile` list is read and checked once. Sample IDs may only contain letters, digits, `.`, `_` and `-` (not starting with `.` or `-`): they become part of file paths and the read group, so e.g. `../x` could write outside the output folder. A sample ID listed twice stops the run with both line numbers (its filtered BAMs would overwrite the first one's). Blank lines and lines starting with `#` are skipped; a blank line used to stop the run with a confusing error. All 270 `sample_name` and `metaplaq_id` values in the MetaPlaq metadata meet these rules.
+### Quoting and shell use
+- 🔒 `MonopogenLite.py`: Every path and region in the generated job scripts (bcftools, Beagle, sort and index) is quoted with `shlex.quote()`, so paths with spaces or shell characters can no longer break or change the commands. Tested with absolute paths containing spaces.
+- 🔒 `os.system()` is gone: `write_slurm_script()` uses `os.chmod()` and `germline.py` `BamFilter()` uses `os.makedirs()`.
+- 🔒 `cellsnp_vcf_merger.py` (v1.2.1): `run_cmd()` takes a list of arguments and runs without `shell=True`; failed commands are also logged. Study names with spaces still do not work: `bcftools reheader` splits sample names at spaces.
+### File names
+- 🔧 Regions are written `chr1:1-50000` in bcftools commands and logs, and `chr1_1-50000` in file names (`monopogen_chr1_1-50000_sorted.vcf.gz`, `runGermline_chr1_1-50000.sh`, `logs/jobs/runGermline_chr1_1-50000.log`); colons in file names cause trouble in some tools. A whole chromosome keeps its name (`monopogen_chr1_sorted.vcf.gz`), which molqtl_scrnaseq uses.
+
+
 ## 🛠️ v1.4.15 -- 2026-12-07
 ### Tool checks
 - 🐛 `MonopogenLite.py`: One check, `find_tools()`, finds the tools a subcommand needs and stops with one error listing everything that is missing, e.g. `Missing tool(s): [bcftools] is not on PATH; [beagle.jar] is not in --app-path [apps]`. Previously `main()` printed "not found" for a missing tool and carried on, so the run crashed later with a `NameError`.

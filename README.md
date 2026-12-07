@@ -135,7 +135,7 @@ python src/MonopogenLite.py preProcess \
     --nthreads 8
 ```
 
-`--bamFile` is a comma-separated file with one line per sample: the sample ID and the path to a sorted, indexed BAM (`file.bam.bai` or `file.bai`). The sample ID becomes the sample name in the VCF.
+`--bamFile` is a comma-separated file with one line per sample: the sample ID and the path to a sorted, indexed BAM (`file.bam.bai` or `file.bai`). The sample ID becomes the sample name in the VCF. Sample IDs may only contain letters, digits, `.`, `_` and `-` (not starting with `.` or `-`), and each may be listed only once; blank lines and lines starting with `#` are ignored.
 
 ```text
 sampleA,/path/to/sampleA/outs/possorted_genome_bam.bam
@@ -167,7 +167,7 @@ python src/MonopogenLite.py germline \
 
 `--out` is the study folder holding the `monopogen_<sampleID>` folders from `preProcess` (or set `--preprocess-dir`). If `OUT/ListedBamsPerChr/chrN.lst` does not exist yet, `germline` builds it from all `*/Bam/*_chrN.filter.bam` files it finds there.
 
-The region file has one region per line: a chromosome (whole chromosome) or `chromosome,start,end`. Chromosomes may be written with or without `chr` and in any order; a chromosome may have several regions, and lines starting with `#` are ignored.
+The region file has one region per line: a chromosome (whole chromosome) or `chromosome,start,end`. Chromosomes may be written with or without `chr` and in any order; a chromosome may have several regions, and blank lines and lines starting with `#` are ignored. Start and end are whole numbers with 1 ≤ start ≤ end; every line is checked, and a region listed twice stops the run. Lines for chromosomes other than 1-22 and X (e.g. `chrY`) are ignored with a warning.
 
 ```text
 chr1
@@ -184,6 +184,9 @@ For each region, `germline` calls bi-allelic SNVs with `bcftools mpileup` and `c
 | `monopogen_<region>.gp.vcf.gz` | Genotype probabilities (`BEAGLE`) |
 | `monopogen_<region>.phased.vcf.gz` | Phased genotypes (`BEAGLE`) |
 | `runGermline_<region>.sh` | The job script that produced them |
+| `logs/jobs/runGermline_<region>.log` | The full output of that job script |
+
+In file names, `<region>` is the chromosome (`chr1`) or the chromosome, start and end joined by `_` and `-` (`chr2_1-120000000`); colons are not used in file names.
 
 A region without any called variant skips `BEAGLE` and keeps only the unphased VCF.
 
@@ -212,7 +215,7 @@ Dr. Sander W. van der Laan has received Roche funding for unrelated work.
 
 #### 📦 Changes log
     
-    _Version:_      v1.4.15</br>
+    _Version:_      v1.4.16</br>
     _Last update:_  2026-12-07</br>
     _Changes:_      see CHANGELOG.md</br>
     _Written by:_   Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com.</br>

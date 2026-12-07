@@ -96,16 +96,18 @@ def validate_user_setting_germline(args):
     #             line = line.strip()
     #             assert os.path.isfile(line), "The bam file {} cannot be found!".format(line)
     #             assert os.path.isfile(line + ".bai"), "The bam.bai file {} cannot be found!".format(line)
-    # check whether region files were set correctly
-    with open(args.region) as f_in:
-        for line in f_in:
-            # Blank lines and comment lines are skipped, as in read_regions_for_chromosome() -- 2026-11-09
-            if not line.strip() or line.strip().startswith("#"):
-                continue
-            record = line.strip().split(",")
-            if len(record) not in (1, 3):
-                fail(f"Every line of the region file has to have 1 column (chr1, the whole chromosome) or 3 comma-delimited "
-                     f"columns (chr1,1,100000); this line does not: [{line.strip()}]")
+    # Disabled -- 2026-12-07: the region file is checked once, line by line, by read_regions_for_chromosome() in
+    # MonopogenLite.py (also start and end). Kept as comments while testing.
+    # # check whether region files were set correctly
+    # with open(args.region) as f_in:
+    #     for line in f_in:
+    #         # Blank lines and comment lines are skipped, as in read_regions_for_chromosome() -- 2026-11-09
+    #         if not line.strip() or line.strip().startswith("#"):
+    #             continue
+    #         record = line.strip().split(",")
+    #         if len(record) not in (1, 3):
+    #             fail(f"Every line of the region file has to have 1 column (chr1, the whole chromosome) or 3 comma-delimited "
+    #                  f"columns (chr1,1,100000); this line does not: [{line.strip()}]")
 
     if getattr(args, "debug", False):
         logger.debug(f"Germline after validate_user_setting_germline()")
@@ -209,7 +211,8 @@ def BamFilter(myargs):
     if umi_collapse:
         logger.info(f"UMI collapsing is enabled. Using tag {umi_tag} for UMIs and tag {CELL_BARCODE_TAG} for cell barcodes.")
 
-    os.system("mkdir -p " + out +  "/Bam")
+    # os.makedirs instead of os.system("mkdir -p ..."): no shell, so the path cannot break the command -- 2026-12-07
+    os.makedirs(os.path.join(out, "Bam"), exist_ok=True)
     infile = pysam.AlignmentFile(bamFile,"rb")
     contig_names = infile.references
     cnt=0
