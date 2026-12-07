@@ -58,7 +58,7 @@ from germline import *
 
 # Version and license information
 VERSION_NAME = 'MonopogenLite'
-VERSION = '1.4.18'
+VERSION = '1.4.19'
 VERSION_DATE = '2026-12-07'
 COPYRIGHT = 'Copyright 1979-2026. Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science.'
 COPYRIGHT_TEXT = '''
@@ -128,16 +128,70 @@ def default_logfile(args):
     parts.append(datetime.now().strftime("%Y%m%d-%H%M%S"))
     return str(Path(args.out).resolve() / "logs" / (".".join(parts) + ".log"))
 
-def log_settings(args, beagle_threads):
+def slurm_memory_gb():
+    """Return the memory of this SLURM job in GB (from SLURM_MEM_PER_NODE, or SLURM_MEM_PER_CPU x CPUs), or None outside SLURM."""
+    per_node = os.environ.get("SLURM_MEM_PER_NODE")
+    per_cpu = os.environ.get("SLURM_MEM_PER_CPU")
+    cpus = os.environ.get("SLURM_CPUS_PER_TASK") or os.environ.get("SLURM_CPUS_ON_NODE")
+    try:
+        if per_node:
+            return int(per_node) / 1024
+        if per_cpu and cpus:
+            return int(per_cpu) * int(cpus) / 1024
+    except ValueError:
+        return None
+    return None
+
+def plan_beagle_memory(args, n_jobs, beagle_threads):
+    """
+    Decide how many region jobs run at once and how much Java heap (-Xmx, GB) each Beagle run gets -- 2026-12-07
+    Previously every Beagle run got -Xmx20g, so two region jobs at once asked for 40 GB in a 32 GB SLURM job.
+    - The threads allow nthreads // beagle_threads jobs at once (at most the number of jobs).
+    - Inside SLURM, 80% of the job's memory is shared out (the rest is for Java overhead and bcftools):
+      without --beagle-mem every parallel job gets an equal share; with --beagle-mem, fewer jobs run at once
+      if needed, and the run stops if even one Beagle run does not fit.
+    - Outside SLURM, every Beagle run gets --beagle-mem, or 20 GB as before.
+    Args:
+        args (argparse.Namespace): Parsed command-line arguments (nthreads, beagle_mem).
+        n_jobs (int): Number of region jobs.
+        beagle_threads (int): Number of threads per Beagle run.
+    Returns:
+        tuple: (number of jobs at once, GB per Beagle run).
+    """
+    parallel = max(1, min(n_jobs, args.nthreads // beagle_threads))
+    available = slurm_memory_gb()
+    if available is None:
+        beagle_mem = args.beagle_mem or 20
+        logger.info(f"Not running in a SLURM job; each Beagle run gets {beagle_mem} GB, {parallel} job(s) at once.")
+        return parallel, beagle_mem
+    usable = int(available * 0.8)
+    if args.beagle_mem:
+        beagle_mem = args.beagle_mem
+        if beagle_mem > usable:
+            fail(f"--beagle-mem {beagle_mem} GB does not fit in this SLURM job: it has {available:.0f} GB, of which "
+                 f"{usable} GB can go to Beagle. Lower --beagle-mem or ask SLURM for more memory (--mem).")
+        parallel = max(1, min(parallel, usable // beagle_mem))
+    else:
+        beagle_mem = max(1, usable // parallel)
+    logger.info(f"SLURM job memory: {available:.0f} GB; {parallel} region job(s) at once, each Beagle run gets {beagle_mem} GB.")
+    if beagle_mem < 8:
+        logger.warning(f"Beagle gets only {beagle_mem} GB per run; if Beagle runs out of memory, ask SLURM for more "
+                       f"memory (--mem) or lower --nthreads so fewer jobs run at once.")
+    return parallel, beagle_mem
+
+def log_settings(args, beagle_threads, parallel, beagle_mem):
     """
     Log the germline settings in effect.
     Args:
         args (argparse.Namespace): Parsed command-line arguments.
         beagle_threads (int): Number of threads per Beagle run.
+        parallel (int): Number of region jobs run at once.
+        beagle_mem (int): GB of Java heap per Beagle run.
     """
     logger.info("Settings:")
     logger.info(f"  - App path...............: {args.app_path}")
     logger.info(f"  - Threads................: {args.nthreads} (Beagle threads per job: {beagle_threads})")
+    logger.info(f"  - Jobs at once...........: {parallel} (Beagle memory per job: {beagle_mem} GB)")
     logger.info(f"  - Debug mode.............: {args.debug}")
     logger.info(f"  - Verbosity..............: {args.verbose}")
     logger.info(f"  - Output.................: {args.out}")
@@ -387,39 +441,49 @@ def generate_bcftools_command(bam_filter, region, reference, out):
 
 # Function to generate Beagle command for genotype probabilities
 # The gl= input and out= paths were corrected on 2026-01-24 (Damian), so the phasing step reads the output of this step.
-def generate_beagle_cmd_gp(region, out, imputation_vcf, chrom, beagle_threads):
+def generate_beagle_cmd_gp(region, out, imputation_vcf, chrom, beagle_threads, beagle_mem=20):
     """
     Generate the Beagle command for genotype probabilities.
     Args:
         region (str): Region to process: 'chrN' or 'chrN:start-end'.
         out (str): Output directory where the genotype probabilities will be saved.
         imputation_vcf (str): Path to the imputation panel VCF file.
-        chrom (str): Chromosome to process.
+        chrom (str): Chromosome to process (no longer used: Beagle gets the region itself, see below).
         beagle_threads (int): Number of threads Beagle uses.
+        beagle_mem (int): Java heap for Beagle in GB (-Xmx), see plan_beagle_memory().
     """
+    # Beagle reads only the region from the panel (chrom=chr1:1-50000 instead of chrom=chr1), instead of the whole
+    # chromosome for every region job. A whole-chromosome region stays chrom=chr1. No margin around the region is
+    # needed: with impute=false Beagle only uses the markers of the input VCF, and bcftools called those in the
+    # region only -- 2026-12-07
 
     return (
-        f"{q(java)} -Xmx20g -jar {q(beagle)} {q('gl=' + region_vcf(out, region))} {q(f'ref={imputation_vcf}')} "
-        f"{q(f'chrom={chrom}')} {q('out=' + region_vcf(out, region, '.gp'))} impute=false modelscale=2 "
+        f"{q(java)} -Xmx{beagle_mem}g -jar {q(beagle)} {q('gl=' + region_vcf(out, region))} {q(f'ref={imputation_vcf}')} "
+        f"{q(f'chrom={region}')} {q('out=' + region_vcf(out, region, '.gp'))} impute=false modelscale=2 "
         f"nthreads={beagle_threads} gprobs=true niterations=0"
     )
 
 # Function to generate Beagle command for genotype phasing
 # The gt= input and out= paths were corrected on 2026-01-24 (Damian): gt= is the .gp.vcf.gz written by generate_beagle_cmd_gp().
-def generate_beagle_cmd_gt(region, out, imputation_vcf, chrom, beagle_threads):
+def generate_beagle_cmd_gt(region, out, imputation_vcf, chrom, beagle_threads, beagle_mem=20):
     """
     Generate the Beagle command for genotype phasing.
     Args:
         region (str): Region to process: 'chrN' or 'chrN:start-end'.
         out (str): Output directory where the phased genotypes will be saved.
         imputation_vcf (str): Path to the imputation panel VCF file.
-        chrom (str): Chromosome to process.
+        chrom (str): Chromosome to process (no longer used: Beagle gets the region itself, see below).
         beagle_threads (int): Number of threads Beagle uses.
+        beagle_mem (int): Java heap for Beagle in GB (-Xmx), see plan_beagle_memory().
     """
+    # Beagle reads only the region from the panel (chrom=chr1:1-50000 instead of chrom=chr1), instead of the whole
+    # chromosome for every region job. A whole-chromosome region stays chrom=chr1. No margin around the region is
+    # needed: with impute=false Beagle only uses the markers of the input VCF, and bcftools called those in the
+    # region only -- 2026-12-07
 
     return (
-        f"{q(java)} -Xmx20g -jar {q(beagle)} {q('gt=' + region_vcf(out, region, '.gp.vcf.gz'))} {q(f'ref={imputation_vcf}')} "
-        f"{q(f'chrom={chrom}')} {q('out=' + region_vcf(out, region, '.phased'))} impute=false modelscale=2 "
+        f"{q(java)} -Xmx{beagle_mem}g -jar {q(beagle)} {q('gt=' + region_vcf(out, region, '.gp.vcf.gz'))} {q(f'ref={imputation_vcf}')} "
+        f"{q(f'chrom={region}')} {q('out=' + region_vcf(out, region, '.phased'))} impute=false modelscale=2 "
         f"nthreads={beagle_threads} gprobs=true niterations=0"
     )
 
@@ -642,6 +706,8 @@ def germline(args):
     beagle_threads = max(1, args.nthreads // 2)
     if args.debug:
         logger.debug(f"number of threads used: {args.nthreads}; Beagle uses {beagle_threads}.")
+    # How many region jobs run at once, and the Java heap per Beagle run, within the SLURM job's memory -- 2026-12-07
+    parallel, beagle_mem = plan_beagle_memory(args, len(regions), beagle_threads)
 
     joblst = []
     for jobid in regions:
@@ -686,7 +752,7 @@ def germline(args):
             logger.debug(f"Command to run: {cmd1}")
 
         # germline variant phasing of genotype probabilities
-        cmd3 = generate_beagle_cmd_gp(jobid, str(out_path), imputation_vcf, chrom_label, beagle_threads)
+        cmd3 = generate_beagle_cmd_gp(jobid, str(out_path), imputation_vcf, chrom_label, beagle_threads, beagle_mem)
 
         if args.verbose:
             logger.info(f"    * germline variant phasing of genotype probabilities")
@@ -696,7 +762,7 @@ def germline(args):
         # germline variant phasing of genotypes
         # cmd5 = java + " -Xmx20g -jar " + beagle +  " gt=" +  out + "/germline/" +  jobid + ".germline.vcf"  +  " ref=" +  imputation_vcf  +  "  chrom=" + record[0]  + " out="   +  out + "/germline/" + jobid+ ".phased " + "impute=false modelscale=2 nthreads=" + nthreads_downsample + " gprobs=true niterations=0"
         # cmd5 = cmd5 + "\n" + "rm -v " +  out + "/germline/" +  jobid + ".germline.vcf"
-        cmd5 = generate_beagle_cmd_gt(jobid, str(out_path), imputation_vcf, chrom_label, beagle_threads)
+        cmd5 = generate_beagle_cmd_gt(jobid, str(out_path), imputation_vcf, chrom_label, beagle_threads, beagle_mem)
 
         if args.verbose:
             logger.info(f"    * germline variant phasing of genotypes")
@@ -765,7 +831,7 @@ def germline(args):
         joblst.append({"jobid": jobid, "script": script_path,
                        "log": str(out_path.resolve() / "logs" / "jobs" / f"runGermline_{region_file_tag(jobid)}.log")})
 
-    log_settings(args, beagle_threads)
+    log_settings(args, beagle_threads, parallel, beagle_mem)
     if args.norun:
         logger.info(f"Generated {len(joblst)} job script(s) only (--norun); the jobs are not run:")
         for job in joblst:
@@ -773,9 +839,9 @@ def germline(args):
         return
 
     # Run the job scripts in a pool.
-    # Each job runs Beagle with beagle_threads threads, so run only as many jobs at once as the threads allow.
-    logger.info(f"Running {len(joblst)} job(s) for {chrom_label}.")
-    with Pool(processes=max(1, min(len(joblst), args.nthreads // beagle_threads)),
+    # As many jobs at once as the threads and memory allow (see plan_beagle_memory()) -- 2026-12-07
+    logger.info(f"Running {len(joblst)} job(s) for {chrom_label}, {parallel} at once.")
+    with Pool(processes=parallel,
               initializer=setup_logger, initargs=(args.logfile, args.log_level)) as pool:
         result = pool.map(run_job, joblst)
     # Report failed jobs and exit with an error so SLURM marks the task as failed -- 2026-11-09
@@ -1233,7 +1299,12 @@ python MonopogenLite.py germline --help\n\n
     parser_germline.add_argument('-a', '--app-path', required=True,
                                 help="The app library path; it should contain (a symlink to) beagle.jar. Required.")
     parser_germline.add_argument('-t', '--nthreads', required=False, type=int, default=1,
-                                help="Number of threads. Beagle uses half of them (at least 1); with several regions per chromosome, as many region jobs run at once as the threads allow. Default is 1.")
+                                help="Number of threads. Beagle uses half of them (at least 1); with several regions per chromosome, as many region jobs run at once as the threads and the memory allow (see --beagle-mem). Default is 1.")
+    parser_germline.add_argument('--beagle-mem', required=False, type=int, default=None,
+                                help=("Java heap per Beagle run in GB. Default: in a SLURM job, 80%% of the job's memory shared "
+                                      "equally between the region jobs that run at once; outside SLURM, 20 GB. When given in a "
+                                      "SLURM job, fewer region jobs run at once if needed, and the run stops if one Beagle run "
+                                      "does not fit."))
     parser_germline.add_argument('-n', '--norun', action='store_true',
                                 help="Generate the job scripts only. The jobs will not be run.")
     parser_germline.add_argument('-v', '--verbose', action='store_true',

@@ -196,6 +196,8 @@ In file names, `<region>` is the chromosome (`chr1`) or the chromosome, start an
 
 A region without any called variant skips `BEAGLE` and keeps only the unphased VCF.
 
+`BEAGLE` reads only the region from the imputation panel (`chrom=chr2:1-120000000`), so splitting a chromosome into regions also splits the `BEAGLE` work. With several regions, `--nthreads` sets how many region jobs run at once: each `BEAGLE` run gets half of the threads. In a SLURM job, 80% of the job's memory is shared between the `BEAGLE` runs that run at once (e.g. `--mem=32G` with `--nthreads 8` and two or more regions: two jobs at once with 12 GB each); outside SLURM each run gets 20 GB. `--beagle-mem <GB>` sets the memory per run instead; in a SLURM job fewer jobs then run at once if needed, and the run stops if one `BEAGLE` run does not fit. The numbers are in the log.
+
 ### Running on a SLURM cluster
 
 `src/runPreprocess.sh` runs `preProcess` as a SLURM array with one task per sample; `src/runGermline.sh` runs `germline` as an array with one task per chromosome (`--array=1-23`, where 23 is X). Both use `PROJECT_DIR/<study>/monopogen_<sample>` as the folder layout. Adjust the `#SBATCH` lines and default paths for your cluster.
@@ -221,7 +223,7 @@ Dr. Sander W. van der Laan has received Roche funding for unrelated work.
 
 #### 📦 Changes log
     
-    _Version:_      v1.4.18</br>
+    _Version:_      v1.4.19</br>
     _Last update:_  2026-12-07</br>
     _Changes:_      see CHANGELOG.md</br>
     _Written by:_   Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com.</br>

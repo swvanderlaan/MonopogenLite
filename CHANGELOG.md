@@ -2,6 +2,13 @@
 
 All notable changes to `MonopogenLite` will be documented in this file.
 
+## 🛠️ v1.4.19 -- 2026-12-07
+### Beagle memory and regions
+- 🐛 `germline`: Every Beagle run got `-Xmx20g`, so with several regions two runs at once asked for 40 GB in a 32 GB SLURM job. Now `plan_beagle_memory()` decides how many region jobs run at once and the Java heap per Beagle run: in a SLURM job, 80% of the job's memory (`SLURM_MEM_PER_NODE`, or `SLURM_MEM_PER_CPU` × CPUs) is shared equally between the jobs that run at once (e.g. 32 GB, `--nthreads 8`: 2 jobs, 12 GB each; a whole chromosome alone: 25 GB); outside SLURM each run gets 20 GB as before. The numbers are logged, with a warning below 8 GB per run.
+- ✨ New option `germline --beagle-mem <GB>`: the Java heap per Beagle run. In a SLURM job, fewer region jobs run at once if needed, and the run stops with a clear message if one Beagle run does not fit.
+- ⚡ Beagle gets the region instead of the whole chromosome (`chrom=chr1:1-50000` instead of `chrom=chr1`), so a region job no longer reads the whole chromosome of the imputation panel. A whole-chromosome region stays `chrom=chr1`. No margin around the region is needed: with `impute=false` Beagle only uses the markers of the input VCF, which bcftools called in the region only. Tested with the real `beagle.jar` on two regions: genotype probabilities identical to `chrom=chr1`; phased genotypes the same up to the (arbitrary) order of the two haplotypes.
+
+
 ## 🛠️ v1.4.18 -- 2026-12-07
 ### Duplicate reads per platform
 - ✨ `preProcess --umi-collapse` now works for CEL-Seq2 (`--platform-library celseq2`): the cell barcode and UMI are read from the read name (`BC-<barcode>_UMI-<umi>`). CEL-Seq2 BAMs do not flag duplicates, so without it their PCR duplicates were used for calling; this is the case for Athero-Express (`Athero_express_umcu`, the only CEL-Seq2 study in MetaPlaq). Tested on a test BAM: 7 reads from 3 molecules (plus one read without UMI) became 4 reads, each molecule keeping its read with the highest mapping quality.
