@@ -1,6 +1,8 @@
 #!/bin/bash
 
 # Change log:
+# * v1.0.9 2026-12-07: --mailuser (or $MAIL_USER) sets the mail address for failed jobs; the personal default address is removed.
+# * v1.0.8 2026-12-07: --version, --help and a successful run end with exit code 0 (print_version always exited with 1).
 # * v1.0.7 2026-12-07: Downloads over https with 'wget -c' (resumes a broken download) and checks every file against the
 #   EBI md5 manifest (copy in resources/1kGP_high_coverage_20220422_phased_panel.md5); a missing or wrong checksum fails the job.
 # * v1.0.6 2024-10-28: Fixed an issue where a partition can be given when submitting jobs on the UVA RIVANNA cluster.
@@ -12,7 +14,7 @@
 # * v1.0.0 2024-09-19: Initial version. 
 # Version and license information 
 VERSION_NAME='Variant Reference Creator'
-VERSION='1.0.7'
+VERSION='1.0.9'
 VERSION_DATE='2026-12-07'
 COPYRIGHT='Copyright 1979-2024. Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science'
 COPYRIGHT_TEXT='''
@@ -62,20 +64,21 @@ print_help() {
     echo "  --af            Allele frequency filter, c.q. variants to keep above AF>X (default: 0.0005)."
     echo "  --variant-type  Variant type filter (default: snp)."
     echo "  --partition     SLURM partition to use (default: cpu)."
+    echo "  --mailuser      Mail address for failed jobs (default: \$MAIL_USER; none if not set)."
     echo "  --verbose       Enable verbose output."
     echo "  --help          Show this help message and exit."
     echo "  --version       Display version information and exit."
     echo ""
     echo "$COPYRIGHT"
     echo "$COPYRIGHT_TEXT"
-    exit 1
+    exit "${1:-1}"  # 0 for --help, 1 after a wrong option -- 2026-12-07
 }
 
 print_version() {
     echo "$VERSION_NAME version $VERSION ($VERSION_DATE)"
     echo "$COPYRIGHT"
     echo "$COPYRIGHT_TEXT"
-    exit 1
+    exit 0  # was exit 1, so --version and every successful run ended with an error -- 2026-12-07
 }
 
 # Default values
@@ -96,8 +99,9 @@ while [[ "$#" -gt 0 ]]; do
         --af-field) AF_FIELD="$2"; shift ;;  # Allow choosing which AF field to use
         --variant-type) VARIANT_TYPE="$2"; shift ;; # Variant type filter
         --partition) PARTITION="$2"; shift ;; # SLURM partition
+        --mailuser) SBATCH_MAIL_USER="$2"; shift ;; # Mail address for failed jobs -- 2026-12-07
         --verbose) VERBOSE=1 ;;
-        --help) print_help ;;
+        --help) print_help 0 ;;
         --version) print_version ;;
         *) echo "Unknown parameter passed: $1"; print_help ;;
     esac
@@ -143,11 +147,16 @@ MD5_FILE="$(cd "$(dirname "$MD5_FILE")" && pwd)/$(basename "$MD5_FILE")"
 
 # Set up SLURM parameters
 SBATCH_MAIL="FAIL"
-SBATCH_MAIL_USER="<your-email>"
+# Mail address for failed jobs: --mailuser, or $MAIL_USER; not set means no --mail-user (no personal address in the
+# repository) -- 2026-12-07
+SBATCH_MAIL_USER="${SBATCH_MAIL_USER:-${MAIL_USER:-}}"
+MAIL_OPTIONS=""
+if [[ -n "$SBATCH_MAIL_USER" ]]; then
+    MAIL_OPTIONS="--mail-type=$SBATCH_MAIL --mail-user=$SBATCH_MAIL_USER"
+fi
 
 # Setting up the reference genome
 GRCh38=$(refgenie seek hg38/fasta)
-# GRCh38="/hpc/dhl_ec/data/references/fasta/refdata-gex-GRCh38-2024-A/fasta/genome.fa"
 
 echo "Starting $VERSION_NAME"
 echo ""
@@ -171,7 +180,7 @@ echo ""
 if [[ $VERBOSE -eq 1 ]]; then
     echo "> Submitting job to download the phased high-coverage 1000 Genomes VCF files."
 fi
-SLURM_DOWNLOAD=$(sbatch --partition=$PARTITION --array=1-23 --job-name=pp_download_vcf --output="$RESOURCE_DIR/pp_download_vcf_%A_%a.out" --error="$RESOURCE_DIR/pp_download_vcf_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=00:30:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
+SLURM_DOWNLOAD=$(sbatch --partition=$PARTITION --array=1-23 --job-name=pp_download_vcf --output="$RESOURCE_DIR/pp_download_vcf_%A_%a.out" --error="$RESOURCE_DIR/pp_download_vcf_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=00:30:00 $MAIL_OPTIONS << EOF
 #!/bin/bash
 # Stop at the first error; a failed download or checksum fails the job, so the filter jobs (afterok) do not start -- 2026-12-07
 set -euo pipefail
@@ -206,8 +215,8 @@ SLURM_DOWNLOAD_JOBID=$(echo $SLURM_DOWNLOAD | awk '{print $4}')
 if [[ $VERBOSE -eq 1 ]]; then
     echo "> Submitting job to filter the VCF files."
 fi
-# SLURM_CREATE=$(sbatch --partition=$PARTITION --array=1-23 --job-name=pp_create --output="$RESOURCE_DIR/pp_create_%A_%a.out" --error="$RESOURCE_DIR/pp_create_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=02:00:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
-SLURM_CREATE=$(sbatch --partition=$PARTITION --dependency=afterok:$SLURM_DOWNLOAD_JOBID --array=1-23 --job-name=pp_create --output="$RESOURCE_DIR/pp_create_%A_%a.out" --error="$RESOURCE_DIR/pp_create_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=00:30:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
+# SLURM_CREATE=$(sbatch --partition=$PARTITION --array=1-23 --job-name=pp_create --output="$RESOURCE_DIR/pp_create_%A_%a.out" --error="$RESOURCE_DIR/pp_create_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=02:00:00 $MAIL_OPTIONS << EOF
+SLURM_CREATE=$(sbatch --partition=$PARTITION --dependency=afterok:$SLURM_DOWNLOAD_JOBID --array=1-23 --job-name=pp_create --output="$RESOURCE_DIR/pp_create_%A_%a.out" --error="$RESOURCE_DIR/pp_create_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=00:30:00 $MAIL_OPTIONS << EOF
 #!/bin/bash
 source ~/.bashrc
 source ~/.bash_profile
@@ -266,8 +275,8 @@ SLURM_CREATE_JOBID=$(echo $SLURM_CREATE | awk '{print $4}')
 if [[ $VERBOSE -eq 1 ]]; then
     echo "> Submitting job to normalize the filtered VCF files."
 fi
-# SLURM_NORM=$(sbatch --partition=$PARTITION --array=1-23 --job-name=pp_norm --output="$RESOURCE_DIR/pp_norm_%A_%a.out" --error="$RESOURCE_DIR/pp_norm_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=01:00:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
-SLURM_NORM=$(sbatch --partition=$PARTITION --dependency=afterok:$SLURM_CREATE_JOBID --array=1-23 --job-name=pp_norm --output="$RESOURCE_DIR/pp_norm_%A_%a.out" --error="$RESOURCE_DIR/pp_norm_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=01:00:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
+# SLURM_NORM=$(sbatch --partition=$PARTITION --array=1-23 --job-name=pp_norm --output="$RESOURCE_DIR/pp_norm_%A_%a.out" --error="$RESOURCE_DIR/pp_norm_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=01:00:00 $MAIL_OPTIONS << EOF
+SLURM_NORM=$(sbatch --partition=$PARTITION --dependency=afterok:$SLURM_CREATE_JOBID --array=1-23 --job-name=pp_norm --output="$RESOURCE_DIR/pp_norm_%A_%a.out" --error="$RESOURCE_DIR/pp_norm_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=01:00:00 $MAIL_OPTIONS << EOF
 #!/bin/bash
 source ~/.bashrc
 source ~/.bash_profile
@@ -296,8 +305,8 @@ SLURM_NORM_JOBID=$(echo $SLURM_NORM | awk '{print $4}')
 if [[ $VERBOSE -eq 1 ]]; then
     echo "> Submitting job to annotate the normalized data."
 fi
-# SLURM_ANNOTATE=$(sbatch --array=1-23 --job-name=pp_annotate --output="$RESOURCE_DIR/pp_annotate_%A_%a.out" --error="$RESOURCE_DIR/pp_annotate_%A_%a.err" --ntasks=1 --cpus-per-task=8 --mem=8G --time=03:00:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
-SLURM_ANNOTATE=$(sbatch --partition=$PARTITION --dependency=afterok:$SLURM_NORM_JOBID --array=1-23 --job-name=pp_annotate --output="$RESOURCE_DIR/pp_annotate_%A_%a.out" --error="$RESOURCE_DIR/pp_annotate_%A_%a.err" --ntasks=1 --cpus-per-task=8 --mem=8G --time=03:00:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
+# SLURM_ANNOTATE=$(sbatch --array=1-23 --job-name=pp_annotate --output="$RESOURCE_DIR/pp_annotate_%A_%a.out" --error="$RESOURCE_DIR/pp_annotate_%A_%a.err" --ntasks=1 --cpus-per-task=8 --mem=8G --time=03:00:00 $MAIL_OPTIONS << EOF
+SLURM_ANNOTATE=$(sbatch --partition=$PARTITION --dependency=afterok:$SLURM_NORM_JOBID --array=1-23 --job-name=pp_annotate --output="$RESOURCE_DIR/pp_annotate_%A_%a.out" --error="$RESOURCE_DIR/pp_annotate_%A_%a.err" --ntasks=1 --cpus-per-task=8 --mem=8G --time=03:00:00 $MAIL_OPTIONS << EOF
 #!/bin/bash
 source ~/.bashrc
 source ~/.bash_profile
@@ -330,8 +339,8 @@ SLURM_ANNOTATE_JOBID=$(echo $SLURM_ANNOTATE | awk '{print $4}')
 if [[ $VERBOSE -eq 1 ]]; then
     echo "> Submitting job to subset the normalized and annotated data to list only the variants (for cellsnp)."
 fi
-# SLURM_SUBSET_CELLSNP=$(sbatch --array=1-23 --job-name=pp_subset --output="$RESOURCE_DIR/pp_subset_%A_%a.out" --error="$RESOURCE_DIR/pp_subset_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=01:00:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
-SLURM_SUBSET_CELLSNP=$(sbatch --partition=$PARTITION --dependency=afterok:$SLURM_ANNOTATE_JOBID --array=1-23 --job-name=pp_subset --output="$RESOURCE_DIR/pp_subset_%A_%a.out" --error="$RESOURCE_DIR/pp_subset_%A_%a.err" --ntasks=1 --cpus-per-task=8 --mem=8G --time=03:00:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
+# SLURM_SUBSET_CELLSNP=$(sbatch --array=1-23 --job-name=pp_subset --output="$RESOURCE_DIR/pp_subset_%A_%a.out" --error="$RESOURCE_DIR/pp_subset_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=01:00:00 $MAIL_OPTIONS << EOF
+SLURM_SUBSET_CELLSNP=$(sbatch --partition=$PARTITION --dependency=afterok:$SLURM_ANNOTATE_JOBID --array=1-23 --job-name=pp_subset --output="$RESOURCE_DIR/pp_subset_%A_%a.out" --error="$RESOURCE_DIR/pp_subset_%A_%a.err" --ntasks=1 --cpus-per-task=8 --mem=8G --time=03:00:00 $MAIL_OPTIONS << EOF
 #!/bin/bash
 source ~/.bashrc
 source ~/.bash_profile
@@ -364,8 +373,8 @@ SLURM_SUBSET_CELLSNP_JOBID=$(echo $SLURM_SUBSET_CELLSNP | awk '{print $4}')
 if [[ $VERBOSE -eq 1 ]]; then
     echo "> Submitting job to concatenate the filtered VCF files for cellsnp."
 fi
-# SLURM_CONCAT_CELLSNP=$(sbatch --job-name=pp_concat --output="$RESOURCE_DIR/pp_concat.out" --error="$RESOURCE_DIR/pp_concat.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=03:00:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
-SLURM_CONCAT_CELLSNP=$(sbatch --partition=$PARTITION --dependency=afterok:$SLURM_SUBSET_CELLSNP_JOBID --job-name=pp_concat --output="$RESOURCE_DIR/pp_concat.out" --error="$RESOURCE_DIR/pp_concat.err" --ntasks=1 --cpus-per-task=8 --mem=16G --time=02:00:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
+# SLURM_CONCAT_CELLSNP=$(sbatch --job-name=pp_concat --output="$RESOURCE_DIR/pp_concat.out" --error="$RESOURCE_DIR/pp_concat.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=03:00:00 $MAIL_OPTIONS << EOF
+SLURM_CONCAT_CELLSNP=$(sbatch --partition=$PARTITION --dependency=afterok:$SLURM_SUBSET_CELLSNP_JOBID --job-name=pp_concat --output="$RESOURCE_DIR/pp_concat.out" --error="$RESOURCE_DIR/pp_concat.err" --ntasks=1 --cpus-per-task=8 --mem=16G --time=02:00:00 $MAIL_OPTIONS << EOF
 #!/bin/bash
 source ~/.bashrc
 source ~/.bash_profile

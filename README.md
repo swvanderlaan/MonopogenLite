@@ -207,6 +207,10 @@ sbatch src/runPreprocess.sh --input-dir /path/to/cellranger_outs/<study> --study
 sbatch src/runGermline.sh --study <study>
 ```
 
+The SLURM logs are written to the folder `sbatch` is called from. No mail address is set in the scripts; add `--mail-user=<your-email>` to `sbatch`, or set `MAIL_USER` for the scripts that submit jobs themselves (`variant_ref_create.sh`, `variant_ref_checker_submit.sh`, `makediploidmalesX_submit.sh`; or give `--mailuser`). Those scripts write their generated `submit_*.sbatch` files next to their output.
+
+For a start on another cluster, [`example/runPreprocess_example.sh`](example/runPreprocess_example.sh) and [`example/runGermline_example.sh`](example/runGermline_example.sh) are short, self-contained SLURM scripts (one sample per task, and one chromosome per task with [`example/regions_example.lst`](example/regions_example.lst)); fill in the paths at the top.
+
 ## 📣 Acknowledgements
 We thank Damian Ulrich for the per-chromosome germline calling and phasing, and Teresa Jhee for the per-chromosome read counting and contig-name handling in `preProcess`; both also contributed to testing `MonopogenLite` on the **MetaPlaq** studies.
 
@@ -223,7 +227,7 @@ Dr. Sander W. van der Laan has received Roche funding for unrelated work.
 
 #### 📦 Changes log
     
-    _Version:_      v1.4.20</br>
+    _Version:_      v1.4.21</br>
     _Last update:_  2026-12-07</br>
     _Changes:_      see CHANGELOG.md</br>
     _Written by:_   Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com.</br>

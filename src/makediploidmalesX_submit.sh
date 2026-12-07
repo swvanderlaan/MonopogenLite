@@ -19,8 +19,8 @@
 # * v1.0.0 2024-09-24: Initial version. 
 # Version and license information 
 VERSION_NAME='Submit MakeDiploidMalesX'
-VERSION='1.1.8'
-VERSION_DATE='2024-10-30'
+VERSION='1.1.9'
+VERSION_DATE='2026-12-07'
 COPYRIGHT='Copyright 1979-2024. Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science'
 COPYRIGHT_TEXT='''
 The MIT License (MIT).
@@ -52,7 +52,7 @@ SBATCH_CPUS=4
 SBATCH_MEM="16G"
 SBATCH_TIME="01:00:00"
 SBATCH_MAILTYPE="FAIL"
-SBATCH_MAILUSER=""
+SBATCH_MAILUSER="${MAIL_USER:-}"  # no personal default address -- 2026-12-07
 SBATCH_PARTITION="cpu"  # Default partition
 # GPU settings
 SBATCH_MEM_GPU="16G"
@@ -222,8 +222,14 @@ if [[ "$VERBOSE" -eq 1 ]]; then
 fi
 
 # Create the SLURM batch job script
-SBATCH_SCRIPT_MAKEDIPLOIDMALESX="$MPG/submit_makediploidmalesX.sbatch"
-SBATCH_SCRIPT_CONCATINDEX="$MPG/submit_concatindexdiploidmalesX.sbatch"
+# Written next to the output file instead of into the MonopogenLite folder, where they ended up in the repository -- 2026-12-07
+SBATCH_SCRIPT_MAKEDIPLOIDMALESX="$(dirname "$OUTPUT_FILE")/submit_makediploidmalesX.sbatch"
+SBATCH_SCRIPT_CONCATINDEX="$(dirname "$OUTPUT_FILE")/submit_concatindexdiploidmalesX.sbatch"
+# Only ask for mail when an address is given; an empty --mail-user is an error -- 2026-12-07
+SBATCH_MAILUSER_LINE=""
+if [[ -n "$SBATCH_MAILUSER" ]]; then
+    SBATCH_MAILUSER_LINE="#SBATCH --mail-user=$SBATCH_MAILUSER"
+fi
 
 echo "These are the settings:"
 echo "  Input file................: $INPUT_FILE"
@@ -308,7 +314,7 @@ cat << EOF > $SBATCH_SCRIPT_MAKEDIPLOIDMALESX
 #SBATCH --array=1-$CHUNK_SIZE
 #SBATCH --partition=$PARTITION
 #SBATCH --mail-type=$SBATCH_MAILTYPE
-#SBATCH --mail-user=$SBATCH_MAILUSER
+$SBATCH_MAILUSER_LINE
 #SBATCH --output=makediploidmalesX_%A_%a.out
 #SBATCH --error=makediploidmalesX_%A_%a.err
 $SBATCH_PARTITION_OPTIONS_MAKEDIPLOID
@@ -450,7 +456,7 @@ cat << EOF > $SBATCH_SCRIPT_CONCATINDEX
 #SBATCH --job-name=concatdiploidmalesX
 #SBATCH --partition=$PARTITION
 #SBATCH --mail-type=$SBATCH_MAILTYPE
-#SBATCH --mail-user=$SBATCH_MAILUSER
+$SBATCH_MAILUSER_LINE
 #SBATCH --output=concatdiploidmalesX_%j.out
 #SBATCH --error=concatdiploidmalesX_%j.err
 $SBATCH_PARTITION_OPTIONS_CONCAT

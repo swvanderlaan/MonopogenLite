@@ -1,15 +1,15 @@
 #!/bin/bash
 
 #SBATCH --job-name=mpg_preprocess       # Job name
-#SBATCH --output=/path/to/MetaPlaq/monopogen/mpg_preprocess_%A_%a.out     # Standard output log file
-#SBATCH --error=/path/to/MetaPlaq/monopogen/mpg_preprocess_%A_%a.err   # Error log
+#SBATCH --output=mpg_preprocess_%A_%a.out     # Standard output log file, in the folder sbatch is called from
+#SBATCH --error=mpg_preprocess_%A_%a.err   # Error log, in the folder sbatch is called from
 #SBATCH --array=0-49   # Array range (adjust based on the size of SAMPLE_LIST)
 #SBATCH --ntasks=1     # Number of tasks
 #SBATCH --cpus-per-task=8  # Number of CPU cores per task
 #SBATCH --mem=8G                    # Memory per node (specify in GB)
 #SBATCH --time=08:00:00              # Time limit (HH:MM:SS)
 #SBATCH --mail-type=END,FAIL          # Mail events (NONE, BEGIN, END, FAIL, ALL)
-#SBATCH --mail-user=<your-email>      # Where to send mail
+# #SBATCH --mail-user=<your-email>  # Where to send mail; or: sbatch --mail-user=<your-email> ...  (no personal address in the repository -- 2026-12-07)
 #SBATCH --partition=standard # specific to rivanna
 #SBATCH -A cphg-millerlab # specific to rivanna
 
@@ -19,8 +19,8 @@
 # provided in the SLURM header.
 
 # --- Define script metadata ---
-VERSION="v1.2.8"
-VERSION_DATE="2026-01-28"
+VERSION="v1.2.9"
+VERSION_DATE="2026-12-07"
 VERSION_NAME="runPreprocess"
 VERSION_NAME_TEXT="Preprocess scRNA-seq or snATAC-seq data for usage with MonopogenLite."
 COPYRIGHT="Copyright 1979-2026. José Verdezoto Mosquera; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science."
@@ -29,8 +29,6 @@ COPYRIGHT_TEXT="This script is licensed under the MIT license."
 # --- Define default paths ---
 MPG="/sfs/gpfs/tardis/project/cphg-millerlab/software/MonopogenLite"
 PROJECT_DIR="/sfs/gpfs/tardis/project/cphg-millerlab/MetaPlaq/v2/processed_data/sc_germline/monopogen"
-# MPG="/hpc/local/Rocky8/dhl_ec/software/MonopogenLite"
-# PROJECT_DIR="/path/to/projects/molqtl_scrnaseq"
 
 display_help() {
     echo ""

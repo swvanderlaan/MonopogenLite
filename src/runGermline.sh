@@ -1,15 +1,15 @@
 #!/bin/bash
 
 #SBATCH --job-name=mpg_germline       # Job name
-#SBATCH --output=/path/to/MetaPlaq/monopogen/mpg_germline_%A_%a.out  # Standard output log
-#SBATCH --error=/path/to/MetaPlaq/monopogen/mpg_germline_%A_%a.err   # Error log
+#SBATCH --output=mpg_germline_%A_%a.out  # Standard output log, in the folder sbatch is called from
+#SBATCH --error=mpg_germline_%A_%a.err   # Error log, in the folder sbatch is called from
 #SBATCH --array=1-23   # One task per chromosome: 1-22, and 23 = X
 #SBATCH --ntasks=1     # Number of tasks
 #SBATCH --cpus-per-task=8  # Number of CPU cores per task; matches --nthreads below
 #SBATCH --mem=32G                    # Memory per node (specify in GB)
 #SBATCH --time=12:00:00              # Time limit (HH:MM:SS)
 #SBATCH --mail-type=FAIL          # Mail events (NONE, BEGIN, END, FAIL, ALL)
-#SBATCH --mail-user=<your-email>      # Where to send mail
+# #SBATCH --mail-user=<your-email>  # Where to send mail; or: sbatch --mail-user=<your-email> ...  (no personal address in the repository -- 2026-12-07)
 #SBATCH --partition=standard # specific to rivanna
 #SBATCH -A cphg-millerlab # specific to rivanna
 
@@ -19,8 +19,8 @@
 # built by MonopogenLite from the preProcess output (one monopogen_<sample> folder per sample).
 
 # --- Define script metadata ---
-VERSION="v1.3.0"
-VERSION_DATE="2026-11-09"
+VERSION="v1.3.1"
+VERSION_DATE="2026-12-07"
 VERSION_NAME="runGermline"
 VERSION_NAME_TEXT="Calling SNPs for scRNA-seq or snATAC-seq data using MonopogenLite."
 COPYRIGHT="Copyright 1979-2026. José Verdezoto Mosquera; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science."
@@ -33,8 +33,6 @@ DRY_RUN=false
 # --- Define default paths (same defaults as runPreprocess.sh) ---
 MPG="/sfs/gpfs/tardis/project/cphg-millerlab/software/MonopogenLite"
 PROJECT_DIR="/sfs/gpfs/tardis/project/cphg-millerlab/MetaPlaq/v2/processed_data/sc_germline/monopogen"
-# MPG="/hpc/local/Rocky8/dhl_ec/software/MonopogenLite"
-# PROJECT_DIR="/path/to/projects/molqtl_scrnaseq"
 
 # --- Reference genome, GRCh38 ---
 GRCh38="/project/cphg-millerlab/Jose/Genome_assets/refdata-gex-GRCh38-2024-A/fasta/genome.fa"

@@ -1,8 +1,8 @@
 #!/bin/bash
 
 #SBATCH --job-name=submit_cellsnp_vcf_merger
-#SBATCH --output=/path/to/MetaPlaq/monopogen/cellsnp_vcf_merger_submit_%A_%a.out
-#SBATCH --error=/path/to/MetaPlaq/monopogen/cellsnp_vcf_merger_submit_%A_%a.out
+#SBATCH --output=cellsnp_vcf_merger_submit_%A_%a.out  # in the folder sbatch is called from (no personal path -- 2026-12-07)
+#SBATCH --error=cellsnp_vcf_merger_submit_%A_%a.err
 #SBATCH --ntasks=1
 #SBATCH --time=01:00:00
 #SBATCH --mem=16G

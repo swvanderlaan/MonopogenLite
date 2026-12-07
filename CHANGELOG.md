@@ -2,6 +2,20 @@
 
 All notable changes to `MonopogenLite` will be documented in this file.
 
+## 🛠️ v1.4.21 -- 2026-12-07
+### Personal data and repository clean-up
+- 🔒 No personal mail address in the repository any more: removed from the `#SBATCH` headers of `src/runGermline.sh` (v1.3.1) and `src/runPreprocess.sh` (v1.2.9), and as default of `src/variant_ref_create.sh` (v1.0.9) and `src/variant_ref_checker_submit.sh` (v1.0.4). Give `--mail-user=<your-email>` to `sbatch`, or set `MAIL_USER` (or `--mailuser`) for the scripts that submit jobs themselves. These scripts, and `src/makediploidmalesX_submit.sh` (v1.1.9), only ask SLURM for mail when an address is given; an empty `--mail-user` was an error.
+- 🔒 No personal paths: the SLURM logs of `runGermline.sh`, `runPreprocess.sh` and `cellsnp_vcf_merger_submit.sh` go to the folder `sbatch` is called from instead of a personal folder; commented-out Utrecht paths and a personal path in a comment of `MonopogenLite.py` are removed. The shared MetaPlaq paths on Rivanna stay as defaults.
+- 🔒 `.gitignore`: the 47 lines with Athero-Express sample IDs are replaced by generic patterns (`example/Bam/`, `example/monopogen_*/`, `*.bam`, `*.bai`, ...).
+- 🗑️ `example/runGermline_ae.sh`, `example/runPreprocess_ae.sh` and `example/runVCFmerge_ae.sh` are removed: they held Athero-Express sample IDs and a personal mail address, and they ran germline per sample without `--chromosome`, which no longer works.
+- ✨ New generic examples with placeholder paths: `example/runPreprocess_example.sh` (one sample per SLURM array task), `example/runGermline_example.sh` (one chromosome per task) and `example/regions_example.lst` (all chromosomes, with an example of splitting one).
+- 🗑️ The generated `submit_makediploidmalesX.sbatch`, `submit_concatindexdiploidmalesX.sbatch` and `submit_variant_ref_checker.sbatch` are removed from the repository root. `makediploidmalesX_submit.sh` and `variant_ref_checker_submit.sh` now write them next to their output instead of into the MonopogenLite folder, and `submit_*.sbatch` is ignored.
+- 🐛 `src/variant_ref_create.sh` (v1.0.8): `--version`, `--help` and a successful run end with exit code 0; `print_version` always exited with 1, so every run looked failed.
+- 📄 `apps/COPYING`: the full GPLv3 text, which has to go along with `beagle.jar`.
+- 📝 `README.md`: where SLURM logs go, how to get mail, and the new examples.
+- ⚠️ The removed sample IDs and mail addresses are still in the git history; cleaning the history is a separate step.
+
+
 ## 🛠️ v1.4.20 -- 2026-12-07
 ### Downloads and beagle.jar
 - 🔒 `src/variant_ref_create.sh` (v1.0.7): The 1000 Genomes panel is downloaded over https instead of http, with `wget -c` (a broken download resumes instead of leaving `FILE.1`), and every file is checked against the md5 checksums EBI publishes (`20220804_manifest.txt`; a copy is in `resources/1kGP_high_coverage_20220422_phased_panel.md5`). A missing or wrong checksum fails the download job, so the filter jobs (`afterok`) do not start on a damaged file. The download job stops at the first error (`set -euo pipefail`).

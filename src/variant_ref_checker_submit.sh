@@ -7,8 +7,8 @@
 # * v1.0.0 2024-09-19: Initial version. 
 # Version and license information 
 VERSION_NAME='Variant Reference Checker'
-VERSION='1.0.3'
-VERSION_DATE='2024-10-30'
+VERSION='1.0.4'
+VERSION_DATE='2026-12-07'
 COPYRIGHT='Copyright 1979-2024. Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science'
 COPYRIGHT_TEXT='''
 The MIT License (MIT).
@@ -43,7 +43,7 @@ print_help() {
     echo "  --mem           Memory per task (default: 8G). Optional."
     echo "  --time          Time limit per task (default: 01:00:00). Optional."
     echo "  --mailtype      Mail type for SLURM (default: FAIL). Optional."
-    echo "  --mailuser      Email for SLURM notifications (default: <your-email>). Optional."
+    echo "  --mailuser      Email for SLURM notifications (default: \$MAIL_USER; none if not set). Optional."
     echo "  --partition     SLURM partition (default: cpu). Optional."
     echo "  --dry-run       Perform a dry run without submitting the job. Optional."
     echo "  --verbose       Enable verbose output. Optional."
@@ -78,7 +78,7 @@ SBATCH_CPUS=1
 SBATCH_MEM="8G"
 SBATCH_TIME="01:00:00"
 SBATCH_MAILTYPE="FAIL"
-SBATCH_MAILUSER=""
+SBATCH_MAILUSER="${MAIL_USER:-}"  # no personal default address -- 2026-12-07
 SBATCH_PARTITION="cpu"  # Default partition
 VERBOSE=0
 DEBUG=0
@@ -132,7 +132,13 @@ if [[ ! -f "$INPUT_VCF" ]]; then
 fi
 
 # Create the SLURM batch job script
-SBATCH_SCRIPT="$MPG/submit_variant_ref_checker.sbatch"
+# Written next to the input VCF instead of into the MonopogenLite folder, where it ended up in the repository -- 2026-12-07
+SBATCH_SCRIPT="$(dirname "$INPUT_VCF")/submit_variant_ref_checker.sbatch"
+# Only ask for mail when an address is given; an empty --mail-user is an error -- 2026-12-07
+SBATCH_MAILUSER_LINE=""
+if [[ -n "$SBATCH_MAILUSER" ]]; then
+    SBATCH_MAILUSER_LINE="#SBATCH --mail-user=$SBATCH_MAILUSER"
+fi
 
 # Extract directory and base file name
 if [[ "$DEBUG" -eq 1 ]]; then
@@ -185,7 +191,7 @@ cat << EOF > $SBATCH_SCRIPT
 #SBATCH --mem=$SBATCH_MEM
 #SBATCH --time=$SBATCH_TIME
 #SBATCH --mail-type=$SBATCH_MAILTYPE
-#SBATCH --mail-user=$SBATCH_MAILUSER
+$SBATCH_MAILUSER_LINE
 #SBATCH --partition=$SBATCH_PARTITION
 #SBATCH --output=${SBATCH_JOB_NAME}_%A_%a.out
 #SBATCH --error=${SBATCH_JOB_NAME}_%A_%a.err
