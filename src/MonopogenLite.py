@@ -44,6 +44,7 @@ import logging # logging module
 import re # regular expressions; checks sample IDs
 import shlex # quote the command line for the job script header
 import shutil # shutil.which() looks programs up on PATH
+import hashlib # checksum of beagle.jar
 from datetime import datetime
 import subprocess # run shell commands
 from multiprocessing import Pool
@@ -58,7 +59,7 @@ from germline import *
 
 # Version and license information
 VERSION_NAME = 'MonopogenLite'
-VERSION = '1.4.19'
+VERSION = '1.4.20'
 VERSION_DATE = '2026-12-07'
 COPYRIGHT = 'Copyright 1979-2026. Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science.'
 COPYRIGHT_TEXT = '''
@@ -254,6 +255,18 @@ REQUIRED_TOOLS = {
     "germline": ["bcftools", "java"],
 }
 
+# SHA-256 of beagle.27Jan18.7e1.jar (Beagle 4.1), the jar in apps/ (also in apps/beagle.jar.sha256) -- 2026-12-07
+# Source: https://faculty.washington.edu/browning/beagle/beagle.27Jan18.7e1.jar (see apps/README.md).
+BEAGLE_SHA256 = "6c94610b278fc108c3e80b1134226911be1fc92b7d378ba648ac3eb97c5a3207"
+
+def file_sha256(path):
+    """Return the SHA-256 checksum of a file."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
 def tool_version(cmd):
     """Return the first line of a tool's version output (java and Beagle write it to stderr), or '' if there is none."""
     try:
@@ -299,6 +312,15 @@ def find_tools(args):
                     "java": [java, "-version"], "beagle": [java, "-jar", beagle] if beagle else None}
     for tool, location in found.items():
         logger.info(f"  - {tool}: {location} ({tool_version(version_cmds[tool])})")
+    # Check that beagle.jar is the Beagle 4.1 jar MonopogenLite was tested with -- 2026-12-07
+    if beagle:
+        checksum = file_sha256(beagle)
+        if checksum == BEAGLE_SHA256:
+            logger.info("  - beagle.jar checksum matches beagle.27Jan18.7e1.jar (Beagle 4.1).")
+        else:
+            logger.warning(f"beagle.jar [{beagle}] is not beagle.27Jan18.7e1.jar (Beagle 4.1), which MonopogenLite was "
+                           f"tested with: its SHA-256 is {checksum}, expected {BEAGLE_SHA256}. MonopogenLite needs Beagle 4.1 "
+                           f"(newer versions have no gl= option); see apps/README.md.")
 
 # Disabled -- 2026-12-07: replaced by find_tools(), which logs every tool's location and version. Kept as comments while testing.
 # # Utility function to log tool versions -- 2024-06-05

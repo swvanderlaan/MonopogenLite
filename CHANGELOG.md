@@ -2,6 +2,14 @@
 
 All notable changes to `MonopogenLite` will be documented in this file.
 
+## 🛠️ v1.4.20 -- 2026-12-07
+### Downloads and beagle.jar
+- 🔒 `src/variant_ref_create.sh` (v1.0.7): The 1000 Genomes panel is downloaded over https instead of http, with `wget -c` (a broken download resumes instead of leaving `FILE.1`), and every file is checked against the md5 checksums EBI publishes (`20220804_manifest.txt`; a copy is in `resources/1kGP_high_coverage_20220422_phased_panel.md5`). A missing or wrong checksum fails the download job, so the filter jobs (`afterok`) do not start on a damaged file. The download job stops at the first error (`set -euo pipefail`).
+- 🔒 `apps/README.md`: Where `apps/beagle.jar` comes from (Beagle 4.1, `beagle.27Jan18.7e1.jar`, Browning lab, same size as the published file), its SHA-256 (also in `apps/beagle.jar.sha256`), its licence (GPLv3, included unchanged) and citation.
+- 🔒 `germline` checks the SHA-256 of `beagle.jar` and logs a warning if it is not `beagle.27Jan18.7e1.jar` (e.g. a Beagle 5 jar, which has no `gl=` option).
+- 🧹 `.gitignore`: `.DS_Store` files are ignored.
+
+
 ## 🛠️ v1.4.19 -- 2026-12-07
 ### Beagle memory and regions
 - 🐛 `germline`: Every Beagle run got `-Xmx20g`, so with several regions two runs at once asked for 40 GB in a 32 GB SLURM job. Now `plan_beagle_memory()` decides how many region jobs run at once and the Java heap per Beagle run: in a SLURM job, 80% of the job's memory (`SLURM_MEM_PER_NODE`, or `SLURM_MEM_PER_CPU` × CPUs) is shared equally between the jobs that run at once (e.g. 32 GB, `--nthreads 8`: 2 jobs, 12 GB each; a whole chromosome alone: 25 GB); outside SLURM each run gets 20 GB as before. The numbers are logged, with a warning below 8 GB per run.

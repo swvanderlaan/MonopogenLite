@@ -251,3 +251,6 @@ resources/*vcf.gz*
 .claude/
 claude/
 
+
+# macOS Finder metadata -- 2026-12-07
+.DS_Store

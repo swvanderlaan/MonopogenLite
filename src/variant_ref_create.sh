@@ -1,6 +1,8 @@
 #!/bin/bash
 
 # Change log:
+# * v1.0.7 2026-12-07: Downloads over https with 'wget -c' (resumes a broken download) and checks every file against the
+#   EBI md5 manifest (copy in resources/1kGP_high_coverage_20220422_phased_panel.md5); a missing or wrong checksum fails the job.
 # * v1.0.6 2024-10-28: Fixed an issue where a partition can be given when submitting jobs on the UVA RIVANNA cluster.
 # * v1.0.5 2024-09-25: Fixed an issue where the bcftools arguments were not properly given.
 # * v1.0.4 2024-09-25: Fixed an issue where the AF field was not calculated and filtering was not applied. Added option to choose the AF field. Fixed an issue where the AF was dynamically printed in the file name.
@@ -10,8 +12,8 @@
 # * v1.0.0 2024-09-19: Initial version. 
 # Version and license information 
 VERSION_NAME='Variant Reference Creator'
-VERSION='1.0.6'
-VERSION_DATE='2024-10-28'
+VERSION='1.0.7'
+VERSION_DATE='2026-12-07'
 COPYRIGHT='Copyright 1979-2024. Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science'
 COPYRIGHT_TEXT='''
 The MIT License (MIT).
@@ -130,6 +132,15 @@ if [[ $VERBOSE -eq 1 ]]; then
     echo "> Output directory created at $OUT_DIR"
 fi
 
+# Checksums of the panel files, from the EBI manifest (20220804_manifest.txt), in md5sum format -- 2026-12-07
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MD5_FILE="${SCRIPT_DIR}/../resources/1kGP_high_coverage_20220422_phased_panel.md5"
+if [[ ! -f "$MD5_FILE" ]]; then
+    echo "Error: checksum file [$MD5_FILE] not found."
+    exit 1
+fi
+MD5_FILE="$(cd "$(dirname "$MD5_FILE")" && pwd)/$(basename "$MD5_FILE")"
+
 # Set up SLURM parameters
 SBATCH_MAIL="FAIL"
 SBATCH_MAIL_USER="<your-email>"
@@ -162,12 +173,29 @@ if [[ $VERBOSE -eq 1 ]]; then
 fi
 SLURM_DOWNLOAD=$(sbatch --partition=$PARTITION --array=1-23 --job-name=pp_download_vcf --output="$RESOURCE_DIR/pp_download_vcf_%A_%a.out" --error="$RESOURCE_DIR/pp_download_vcf_%A_%a.err" --ntasks=1 --cpus-per-task=1 --mem=8G --time=00:30:00 --mail-type="$SBATCH_MAIL" --mail-user="$SBATCH_MAIL_USER" << EOF
 #!/bin/bash
+# Stop at the first error; a failed download or checksum fails the job, so the filter jobs (afterok) do not start -- 2026-12-07
+set -euo pipefail
 CHR=\${SLURM_ARRAY_TASK_ID}
+BASE_URL="https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV"
 if [[ "\$CHR" == "23" ]]; then
-    wget -P "$RESOURCE_DIR" http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chrX.filtered.SNV_INDEL_SV_phased_panel.v2.vcf.gz
+    FILE="1kGP_high_coverage_Illumina.chrX.filtered.SNV_INDEL_SV_phased_panel.v2.vcf.gz"
 else
-    wget -P "$RESOURCE_DIR" http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr\${CHR}.filtered.SNV_INDEL_SV_phased_panel.vcf.gz
+    FILE="1kGP_high_coverage_Illumina.chr\${CHR}.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
 fi
+# https instead of http; -c resumes a broken download instead of writing FILE.1 -- 2026-12-07
+wget -c -P "$RESOURCE_DIR" "\$BASE_URL/\$FILE"
+# Check the download against the EBI md5 manifest -- 2026-12-07
+EXPECTED=\$(awk -v f="\$FILE" '\$2 == f {print \$1}' "$MD5_FILE")
+if [[ -z "\$EXPECTED" ]]; then
+    echo "Error: no checksum for \$FILE in [$MD5_FILE]." >&2
+    exit 1
+fi
+ACTUAL=\$(md5sum "$RESOURCE_DIR/\$FILE" | awk '{print \$1}')
+if [[ "\$ACTUAL" != "\$EXPECTED" ]]; then
+    echo "Error: checksum of $RESOURCE_DIR/\$FILE is \$ACTUAL, expected \$EXPECTED. Delete the file and download it again." >&2
+    exit 1
+fi
+echo "Downloaded and checked: \$FILE (md5 \$ACTUAL)"
 EOF
 )
 

@@ -43,7 +43,7 @@ That said, `MonopogenLite` is just a light-weight version of `Monopogen`, origin
 
 ## 📦 Installation
 
-`MonopogenLite` runs in one conda environment, `monopogen`, defined in [`environment.yml`](environment.yml). It holds the core tools (`python` 3.9, `pysam`, `samtools`, `bcftools`, `htslib`, `openjdk`), the extras for the utility scripts (`matplotlib`, `cmcrameri`, `refgenie`) and `snakemake` 7.32 for the **MetaPlaq** workflows. `BEAGLE` 4.1 is included in the repository as `apps/beagle.jar`.
+`MonopogenLite` runs in one conda environment, `monopogen`, defined in [`environment.yml`](environment.yml). It holds the core tools (`python` 3.9, `pysam`, `samtools`, `bcftools`, `htslib`, `openjdk`), the extras for the utility scripts (`matplotlib`, `cmcrameri`, `refgenie`) and `snakemake` 7.32 for the **MetaPlaq** workflows. `BEAGLE` 4.1 (`beagle.27Jan18.7e1.jar`, GPLv3) is included in the repository as `apps/beagle.jar`; see [`apps/README.md`](apps/README.md) for its source and checksum. `germline` warns if `beagle.jar` is a different file.
 
 ### 1. Get the code
 
@@ -95,7 +95,7 @@ snakemake --version
 `germline` needs two resources:
 
 - **Genome reference:** the GRCh38 FASTA the BAM files were aligned to (with its `.fai` index), e.g. `refdata-gex-GRCh38-2024-A/fasta/genome.fa` from 10x Genomics, or `refgenie seek hg38/fasta`.
-- **Imputation panel:** a directory with one VCF per chromosome, named `1kGP_high_coverage_Illumina.SNVonly_poly.filtered_AF_5e-04.norm.fixvariantid.chrN.vcf.gz` (with `.tbi`) for chromosomes 1–22 and X. `src/variant_ref_create.sh` makes these as SLURM jobs: it downloads the phased high-coverage 1000 Genomes data (3,202 individuals), keeps bi-allelic SNVs with AF ≥ 0.0005 (`--af`, `--af-field`), normalises them against the reference (`.norm`), sets every variant ID to `CHROM:POS:REF:ALT` (`.fixvariantid`, the same IDs `germline` gives its calls), and also writes a combined sites-only panel for cellSNP (`...fixvariantid.chr1_22X.cellsnp.vcf.gz`). On Rivanna the finished panel is in `/project/cphg-millerlab/software/MonopogenLite/resources/`.
+- **Imputation panel:** a directory with one VCF per chromosome, named `1kGP_high_coverage_Illumina.SNVonly_poly.filtered_AF_5e-04.norm.fixvariantid.chrN.vcf.gz` (with `.tbi`) for chromosomes 1–22 and X. `src/variant_ref_create.sh` makes these as SLURM jobs: it downloads the phased high-coverage 1000 Genomes data (3,202 individuals) over https and checks every file against the EBI md5 manifest (copy in `resources/1kGP_high_coverage_20220422_phased_panel.md5`), keeps bi-allelic SNVs with AF ≥ 0.0005 (`--af`, `--af-field`), normalises them against the reference (`.norm`), sets every variant ID to `CHROM:POS:REF:ALT` (`.fixvariantid`, the same IDs `germline` gives its calls), and also writes a combined sites-only panel for cellSNP (`...fixvariantid.chr1_22X.cellsnp.vcf.gz`). On Rivanna the finished panel is in `/project/cphg-millerlab/software/MonopogenLite/resources/`.
 
 ### Updating or repairing the environment
 
@@ -223,7 +223,7 @@ Dr. Sander W. van der Laan has received Roche funding for unrelated work.
 
 #### 📦 Changes log
     
-    _Version:_      v1.4.19</br>
+    _Version:_      v1.4.20</br>
     _Last update:_  2026-12-07</br>
     _Changes:_      see CHANGELOG.md</br>
     _Written by:_   Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com.</br>
