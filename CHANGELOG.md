@@ -2,6 +2,19 @@
 
 All notable changes to `MonopogenLite` will be documented in this file.
 
+## 🛠️ v1.4.13 -- 2026-12-07
+### Clean-up (no change in results)
+- 🧹 `MonopogenLite.py`, `germline.py`: Removed unused imports (`glob`, `re`, `time`, `multiprocessing as mp`, `pandas`, `numpy`, `gzip`, `VariantFile`, `argparse` in `germline.py`, and the second `import pysam`) and the unused `LIB_PATH`, `PIPELINE_BASEDIR` and `CFG_DIR` globals, which pointed to folders that do not exist.
+- 🧹 `MonopogenLite.py`: `error_check()` and `prepare_output_dirs()`, and `germline.py`: `robust_get_tag()` are disabled (unused; kept as comments while testing).
+- 🗑️ `preProcess` no longer writes `OUT/Bam/chrN.filter.bam.lst` or the empty `preprocess/` and `scripts/` folders. `germline` builds the per-chromosome BAM lists of the whole study itself (`OUT/ListedBamsPerChr/chrN.lst`, since v1.4.7), and nothing read these files. The code is kept as comments while testing.
+- 🧹 `germline.py` `BamFilter()`: The variables `chr` and `id` are renamed `chrom` and `sample_id` (they hid Python built-ins); the keys passed by `preProcess` are renamed accordingly. The output BAM path is built once.
+- 🧹 `MonopogenLite.py`: `nthreads_downsample` is renamed `beagle_threads`: it is the number of Beagle threads, nothing is downsampled. The `germline` settings summary now reads "Beagle threads per job".
+- 🧹 `MonopogenLite.py`: Solved FIXME comments rewritten as plain explanations (`bcftools call` after `mpileup`; Damian's 2026-01-24 correction of the Beagle `gl=`/`gt=` paths); docstrings corrected ("region cd", "threads to use for downsampling").
+- 🧹 `MonopogenLite.py` `germline()`: Removed the dated "NEW code" notes and an outdated note about `build_sample_commands()`; the region loop is indented with 8 instead of 12 spaces. Commented-out commands are kept while testing.
+### Job scripts
+- 🧾 The generated `runGermline_<region>.sh` scripts call themselves `MonopogenLite v<version> germline` instead of `germline.py`, and their header records when and with which command line they were created.
+
+
 ## 🛠️ v1.4.12 -- 2026-11-10
 ### Documentation
 - 📝 `README.md`: Added how to update the environment with `micromamba` (e.g. on UVA Rivanna, where `mamba` is an alias for `micromamba`), which has no `env update`: `micromamba install -n monopogen -f environment.yml`, or remove and recreate the environment for an exact match.

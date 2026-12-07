@@ -3,39 +3,18 @@
 The main interface of germline-module.
 """
 
-# Import the required libraries -- 2024-08-15
-# import general libraries
-import argparse # parser for command-line options, arguments and sub-commands
+# Import the required libraries
+# Unused imports (argparse, glob, re, time, multiprocessing, pandas, numpy, gzip, VariantFile) and the
+# LIB_PATH/PIPELINE_BASEDIR/CFG_DIR globals (pointing to folders that do not exist) were removed -- 2026-12-07
 import sys # system-specific parameters and functions
 import os # operating system dependent functionality
 import logging # logging module
-import shutil # high-level file operations
-import glob # Unix style pathname pattern expansion
-import re # regular expressions
-import time # handle time
+import shutil # high-level file operations; shutil.which() looks programs up on PATH
 import subprocess # run shell commands
 from collections import defaultdict
-import multiprocessing as mp
-from multiprocessing import Pool
 
-# import data manipulation and analysis libraries
-import pandas as pd # data manipulation and analysis
-import numpy as np # numerical computing
-import gzip # read and write gzip files
-
-# import libraries to handle BAM and VCF files
+# import libraries to handle BAM files
 import pysam # handle BAM files
-from pysam import VariantFile # handle VCF files
-
-# Setting the library paths and other global variables -- 2024-08-15
-LIB_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(os.path.realpath(__file__)), "pipelines/lib"))
-
-if LIB_PATH not in sys.path:
-    sys.path.insert(0, LIB_PATH)
-
-PIPELINE_BASEDIR = os.path.dirname(os.path.realpath(sys.argv[0]))
-CFG_DIR = os.path.join(PIPELINE_BASEDIR, "cfg")
 
 # BAM tag holding the corrected cell barcode (10x Genomics CellRanger); used to keep UMI collapsing within cells.
 CELL_BARCODE_TAG = "CB"
@@ -134,7 +113,6 @@ def validate_user_setting_germline(args):
 
 # Function to check the dependencies
 def check_dependencies(args):
-    # NEW code -- 2024-08-15
     # these programs are installed via conda/mamba
     programs_to_check = ("vcftools", "bgzip",  "bcftools", "samtools", "java")
 
@@ -145,7 +123,6 @@ def check_dependencies(args):
             print(f"DEBUGGING: {prog} = {location_prog}")
         if location_prog is None:
             fail(f"Program [{prog}] cannot be found! Is the 'monopogen' environment activated?")
-    # NEW code -- 2024-08-15
     # these programs are downloaded via the Monopogen github repository
     jars_to_check = ("beagle.jar", ) # keeping the comma to make it a tuple
     for jar in jars_to_check:
@@ -197,12 +174,13 @@ def addChr(in_bam, samtools, verbose=False):
         logger.info(f"Added the 'chr' prefix to the contig names in [{in_bam}].")
 
 # Function to sort and filter the chromosomes -- 2024-09-16
+# 'chrom' and 'sample_id' replace the variable names 'chr' and 'id', which hid Python built-ins -- 2026-12-07
 def BamFilter(myargs):
     bamFile = myargs.get("bamFile") # Add input BAM file
-    search_chr = myargs.get("chr") # Add chromosome
+    chrom = myargs.get("chrom") # Chromosome with 'chr' prefix, e.g. chr1; used in the output file name
+    search_chr = chrom # Contig name to fetch from the input BAM; the 'chr' prefix is removed below if the BAM has none
     samtools = myargs.get("samtools") # Add samtools path
-    chr = search_chr # Add chromosome
-    id = myargs.get("id") # Add sample ID
+    sample_id = myargs.get("sample_id") # Add sample ID
     out = myargs.get("out") # Add output directory
     verbose = myargs.get("verbose") # Add verbose option
     debug = myargs.get("debug") # Add debug option
@@ -255,19 +233,20 @@ def BamFilter(myargs):
     # SmartSeq2 BAMs can carry one read group per cell (so every cell became a sample). MonopogenLite
     # genotypes individuals, so one filtered BAM is always one sample.
     if 'RG' in tp:
-        logger.info(f"Replacing {len(tp['RG'])} upstream read group(s) with a single read group for sample {id}.")
+        logger.info(f"Replacing {len(tp['RG'])} upstream read group(s) with a single read group for sample {sample_id}.")
         if debug:
             print(f"Upstream read group information: {tp['RG']}")
     else:
-        logger.info(f"No read group information found; adding a read group for sample {id}.")
-    read_group = {'ID': id, 'SM': id}
+        logger.info(f"No read group information found; adding a read group for sample {sample_id}.")
+    read_group = {'ID': sample_id, 'SM': sample_id}
     if platform_library == "10x":
-        read_group.update({'LB': id, 'PU': id, 'PL': "ILLUMINA"})
+        read_group.update({'LB': sample_id, 'PU': sample_id, 'PL': "ILLUMINA"})
     elif platform_library not in ["smartseq2", "celseq2"]:
         logger.warning(f"Unknown platform_library: {platform_library} -- using minimal read group fields.")
     tp['RG'] = [read_group]
 
-    outfile =  pysam.AlignmentFile( out + "/Bam/" +id + "_" + chr + ".filter.bam", "wb", header=tp)
+    out_bam = out + "/Bam/" + sample_id + "_" + chrom + ".filter.bam"
+    outfile =  pysam.AlignmentFile(out_bam, "wb", header=tp)
 
     # UMI collapsing -- 2026-11-09
     # A UMI identifies one molecule within one cell, so duplicates are reads with the same cell barcode,
@@ -310,7 +289,7 @@ def BamFilter(myargs):
             if debug:
                 logger.info(f"Read {s.query_name} has {val} mismatches and length {s.query_length}.")
             # Point every kept read at the single read group of this sample (see header above).
-            s.set_tag("RG", id, value_type="Z")
+            s.set_tag("RG", sample_id, value_type="Z")
             # Write out finished UMI groups before any read at a later position, so the output stays sorted.
             if umi_groups and s.reference_start != umi_group_pos:
                 flush_umi_groups()
@@ -329,9 +308,9 @@ def BamFilter(myargs):
     flush_umi_groups()
     if umi_collapse:
         if umi_stats["reads_with_umi"] == 0:
-            logger.warning(f"UMI collapsing was requested, but no reads on {chr} carried both the {umi_tag} and {CELL_BARCODE_TAG} tags; nothing was collapsed.")
+            logger.warning(f"UMI collapsing was requested, but no reads on {chrom} carried both the {umi_tag} and {CELL_BARCODE_TAG} tags; nothing was collapsed.")
         else:
-            logger.info(f"UMI collapsing on {chr}: {umi_stats['reads_with_umi']} reads with a UMI were collapsed into "
+            logger.info(f"UMI collapsing on {chrom}:{umi_stats['reads_with_umi']} reads with a UMI were collapsed into "
                         f"{umi_stats['molecules_written']} molecules ({umi_stats['reads_with_umi'] - umi_stats['molecules_written']} duplicates removed).")
 
     # close out the files
@@ -340,25 +319,25 @@ def BamFilter(myargs):
 
     # Index the BAM file -- 2024-09-16
     # An unindexed BAM cannot be used by bcftools mpileup --regions, so stop here instead of continuing -- 2026-11-09
-    logger.info(f"Indexing the BAM file [{out}/Bam/{id}_{chr}.filter.bam].")
-    result = subprocess.run([samtools, "index", out + "/Bam/" + id + "_" + chr + ".filter.bam"], capture_output=True, text=True)
+    logger.info(f"Indexing the BAM file [{out_bam}].")
+    result = subprocess.run([samtools, "index", out_bam], capture_output=True, text=True)
     if result.returncode != 0:
         logger.error(f"ERROR: Error running samtools index: {result.stderr}.")
-        raise RuntimeError(f"samtools index failed for {out}/Bam/{id}_{chr}.filter.bam: {result.stderr.strip()}")
+        raise RuntimeError(f"samtools index failed for {out_bam}: {result.stderr.strip()}")
 
     # Adding the chr prefix to the BAM file when the contig does not include this-- 2024-09-17
     if cnt == 0:
         # Add the chr prefix to the BAM file -- 2024-09-17
-        addChr(out + "/Bam/" +  id+ "_" + chr+ ".filter.bam", samtools, verbose=myargs.get("verbose", False))
-    bamfile = out + "/Bam/" +  id+ "_" + chr + ".filter.bam"
-    return(bamfile)
+        addChr(out_bam, samtools, verbose=myargs.get("verbose", False))
+    return(out_bam)
 
-# Function to get the tag and otherwise return an error message
-def robust_get_tag(read, tag_name):  
-    try:
-        return read.get_tag(tag_name)
-    except KeyError:
-        return f"ERROR: tag {tag_name} not found -- NotFound"
+# Disabled -- 2026-12-07: unused. Kept as comments while testing.
+# # Function to get the tag and otherwise return an error message
+# def robust_get_tag(read, tag_name):
+#     try:
+#         return read.get_tag(tag_name)
+#     except KeyError:
+#         return f"ERROR: tag {tag_name} not found -- NotFound"
 
 # Function to extract the command errors if any
 def runCMD(cmd):

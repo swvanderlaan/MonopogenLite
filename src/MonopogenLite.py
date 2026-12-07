@@ -34,31 +34,21 @@ This script is part of the MonopogenLite project, which is licensed under the MI
 
 """
 
-# Importing the required libraries -- 2024-09-17
-# import general libraries
+# Importing the required libraries
+# Unused imports (shutil, glob, re, time, multiprocessing as mp, pandas, numpy, gzip, VariantFile, a second
+# pysam) and the LIB_PATH/PIPELINE_BASEDIR/CFG_DIR globals (pointing to folders that do not exist) were removed -- 2026-12-07
 import argparse # parser for command-line options, arguments and sub-commands
 import sys # system-specific parameters and functions
 import os # operating system dependent functionality
 import logging # logging module
-import shutil # high-level file operations
-import glob # Unix style pathname pattern expansion
-import re # regular expressions
-import time # handle time
+import shlex # quote the command line for the job script header
 from datetime import datetime
 import subprocess # run shell commands
-import multiprocessing as mp
 from multiprocessing import Pool
 from pathlib import Path
-import pysam
 
-# import data manipulation and analysis libraries
-import pandas as pd # data manipulation and analysis
-import numpy as np # numerical computing
-import gzip # read and write gzip files
-
-# import libraries to handle BAM and VCF files
+# import libraries to handle BAM files
 import pysam # handle BAM files
-from pysam import VariantFile # handle VCF files
 
 # import submodules
 # from bamProcess import * 
@@ -66,8 +56,8 @@ from germline import *
 
 # Version and license information
 VERSION_NAME = 'MonopogenLite'
-VERSION = '1.4.12'
-VERSION_DATE = '2026-11-10'
+VERSION = '1.4.13'
+VERSION_DATE = '2026-12-07'
 COPYRIGHT = 'Copyright 1979-2026. Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science.'
 COPYRIGHT_TEXT = '''
 The MIT License (MIT).
@@ -90,15 +80,6 @@ OR OTHER DEALINGS IN THE SOFTWARE.
 
 Reference: http://opensource.org.
 '''
-
-# Setting the library path -- 2024-08-08
-LIB_PATH = Path(__file__).resolve().parent / "pipelines/lib"
-LIB_PATH = str(LIB_PATH)
-if LIB_PATH not in sys.path:
-    sys.path.insert(0, LIB_PATH)
-
-PIPELINE_BASEDIR = str(Path(sys.argv[0]).resolve().parent)
-CFG_DIR = str(Path(PIPELINE_BASEDIR) / "cfg")
 
 # global logger, shared with germline.py (same name, see LOGGER_NAME there) -- 2026-11-09
 logger = logging.getLogger(LOGGER_NAME)
@@ -127,25 +108,26 @@ def setup_logger(logfile_path, level=logging.DEBUG):
     logger.addHandler(handler)
     logger.setLevel(level)
 
-# Function to print errors if any exist -- 2024-08-08
-def error_check(all, output, step):
-    """
-    Check if all expected jobs have been completed successfully.
-    Args:
-        all (list): List of all expected job IDs.
-        output (list): List of completed job IDs.
-        step (str): The step of the pipeline being checked.
-    """
-
-    job_fail = 0
-    for id in all:
-        if id not in output:
-            logger.error("In "+ step + " step " + id + " failed!")
-            job_fail = job_fail + 1
-
-    if job_fail > 0:
-        logger.error("Failed! See instructions above.")
-        sys.exit(1)
+# Disabled -- 2026-12-07: unused; failed germline jobs are reported in germline() instead. Kept as comments while testing.
+# # Function to print errors if any exist -- 2024-08-08
+# def error_check(all, output, step):
+#     """
+#     Check if all expected jobs have been completed successfully.
+#     Args:
+#         all (list): List of all expected job IDs.
+#         output (list): List of completed job IDs.
+#         step (str): The step of the pipeline being checked.
+#     """
+#
+#     job_fail = 0
+#     for id in all:
+#         if id not in output:
+#             logger.error("In "+ step + " step " + id + " failed!")
+#             job_fail = job_fail + 1
+#
+#     if job_fail > 0:
+#         logger.error("Failed! See instructions above.")
+#         sys.exit(1)
 
 # Utility function to log tool versions -- 2024-06-05
 def log_tool_versions(logger, args):
@@ -200,19 +182,27 @@ def write_job_script(jobid, command, out_path, version=VERSION, verbose=False):
     vcf_extension = ".vcf.gz"
     # pipefail and '|| exit 1' make the script exit with an error when any step fails, so the failure is
     # reported instead of the script ending successfully; sorting/indexing is part of the command -- 2026-11-09
+    # The header names MonopogenLite (not germline.py), and records when and with which command line the
+    # script was created, so a job script can be traced back to its run -- 2026-12-07
+    label = f"[MonopogenLite v{version} germline]"
+    created = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    command_line = shlex.join(sys.argv).replace("\n", " ")
     slurm_script_content = f"""#!/bin/bash
-echo "[MonopogenLite germline.py v{version}] Start time: $(date)"
-echo "[MonopogenLite germline.py v{version}] Running job: {jobid}"
+# {VERSION_NAME} v{version} -- germline job for {jobid}
+# Created: {created}
+# Command: {command_line}
+echo "{label} Start time: $(date)"
+echo "{label} Running job: {jobid}"
 
 source ~/.bashrc
 micromamba activate monopogen
 set -o pipefail
 
-{command} || {{ echo "[MonopogenLite germline.py v{version}] Job {jobid} FAILED: $(date)"; exit 1; }}
+{command} || {{ echo "{label} Job {jobid} FAILED: $(date)"; exit 1; }}
 
 #rm {vcf_file_name}{vcf_extension} {vcf_file_name}.gp{vcf_extension} {vcf_file_name}.phased{vcf_extension}
 
-echo "[MonopogenLite germline.py v{version}] End time: $(date)"
+echo "{label} End time: $(date)"
 """
     write_slurm_script(script_path, slurm_script_content, verbose=verbose)
     return str(script_path)
@@ -241,11 +231,11 @@ def generate_bcftools_command(bam_filter, jobid, reference, out):
     Generate the bcftools command for mpileup and filtering.
     Args:
         bam_filter (str): Path to the list of BAM files.
-        jobid (str): Job ID (which is the chrom[osome] number) or region to process.
+        jobid (str): Region to process: 'chrN' (whole chromosome) or 'chrN:start-end'.
         reference (str): Path to the reference genome FASTA file.
         out (str): Output directory where the VCF file will be saved.
     """
-    # FIXME: mpileup only computes the PL. Added bcftools call this actually computes the genotypes based on the PL.
+    # mpileup only computes the genotype likelihoods (PL); bcftools call computes the genotypes from them.
     return (
         f"{bcftools} mpileup -b {bam_filter} --fasta-ref {reference} --regions {jobid} --min-MQ 20 --min-BQ 20 --annotate FORMAT/DP "
         f"| {bcftools} call -mv -Ou  " 
@@ -254,60 +244,62 @@ def generate_bcftools_command(bam_filter, jobid, reference, out):
         f"| {bcftools} filter --exclude 'ALT !~ \"^[ATGC]$\"' "
         f"| {bcftools} +fill-tags -Oz -o {out}/monopogen_{jobid}.vcf.gz")
 
-# FIXME: 24-01-2026: Adjusted paths of gt and gp to ensure phasing happens correctly! (Damian)
 # Function to generate Beagle command for genotype probabilities
-def generate_beagle_cmd_gp(jobid, out, imputation_vcf, chrom, nthreads_downsample):
+# The gl= input and out= paths were corrected on 2026-01-24 (Damian), so the phasing step reads the output of this step.
+def generate_beagle_cmd_gp(jobid, out, imputation_vcf, chrom, beagle_threads):
     """
     Generate the Beagle command for genotype probabilities.
     Args:
-        jobid (str): Job ID or region cd to process.
+        jobid (str): Region to process: 'chrN' or 'chrN:start-end'.
         out (str): Output directory where the genotype probabilities will be saved.
         imputation_vcf (str): Path to the imputation panel VCF file.
         chrom (str): Chromosome to process.
-        nthreads_downsample (int): Number of threads to use for downsampling.
+        beagle_threads (int): Number of threads Beagle uses.
     """
 
     return (
         f"{java} -Xmx20g -jar {beagle} gl={out}/monopogen_{jobid}.vcf.gz ref={imputation_vcf} "
         f"chrom={chrom} out={out}/monopogen_{jobid}.gp impute=false modelscale=2 "
-        f"nthreads={nthreads_downsample} gprobs=true niterations=0"
+        f"nthreads={beagle_threads} gprobs=true niterations=0"
     )
 
 # Function to generate Beagle command for genotype phasing
-# FIXME: 24-01-2026: Adjusted paths of gt and gp to ensure phasing happens correctly! (Damian)
-def generate_beagle_cmd_gt(jobid, out, imputation_vcf, chrom, nthreads_downsample):
+# The gt= input and out= paths were corrected on 2026-01-24 (Damian): gt= is the .gp.vcf.gz written by generate_beagle_cmd_gp().
+def generate_beagle_cmd_gt(jobid, out, imputation_vcf, chrom, beagle_threads):
     """
     Generate the Beagle command for genotype phasing.
     Args:
-        jobid (str): Job ID or region to process.
+        jobid (str): Region to process: 'chrN' or 'chrN:start-end'.
         out (str): Output directory where the phased genotypes will be saved.
         imputation_vcf (str): Path to the imputation panel VCF file.
         chrom (str): Chromosome to process.
-        nthreads_downsample (int): Number of threads to use for downsampling.
+        beagle_threads (int): Number of threads Beagle uses.
     """
 
     return (
         f"{java} -Xmx20g -jar {beagle} gt={out}/monopogen_{jobid}.gp.vcf.gz ref={imputation_vcf} "
         f"chrom={chrom} out={out}/monopogen_{jobid}.phased impute=false modelscale=2 "
-        f"nthreads={nthreads_downsample} gprobs=true niterations=0"
+        f"nthreads={beagle_threads} gprobs=true niterations=0"
     )
 
-# Function to make output directories
-def prepare_output_dirs(base_out, subdirs, verbose=False):
-    """
-    Create output directories if they do not exist.
-    Args:
-        base_out (str or Path): Base output directory where subdirectories will be created.
-        subdirs (list): List of subdirectory names to create.
-        verbose (bool): If True, print messages about created directories.
-    """
-    base_out = Path(base_out)
-    base_out.mkdir(parents=True, exist_ok=True)
-    for subdir in subdirs:
-        path = base_out / subdir
-        path.mkdir(parents=True, exist_ok=True)
-        if verbose:
-            print(f"  - Created directory: {path}")
+# Disabled -- 2026-12-07: unused; it only created the empty preprocess/ and scripts/ folders that nothing uses.
+# Kept as comments while testing.
+# # Function to make output directories
+# def prepare_output_dirs(base_out, subdirs, verbose=False):
+#     """
+#     Create output directories if they do not exist.
+#     Args:
+#         base_out (str or Path): Base output directory where subdirectories will be created.
+#         subdirs (list): List of subdirectory names to create.
+#         verbose (bool): If True, print messages about created directories.
+#     """
+#     base_out = Path(base_out)
+#     base_out.mkdir(parents=True, exist_ok=True)
+#     for subdir in subdirs:
+#         path = base_out / subdir
+#         path.mkdir(parents=True, exist_ok=True)
+#         if verbose:
+#             print(f"  - Created directory: {path}")
 
 # Disabled -- 2026-11-09: unused; germline now builds the per-chromosome BAM lists with build_chromosome_bam_list(). Kept as comments while testing.
 # # Function to read a sample list based on the region file and return a list of dicts with a "bam" key
@@ -479,7 +471,6 @@ def germline(args):
     if args.verbose:
         print(f"  - {N_sample} sample BAM(s) listed in [{bam_filter}].")
 
-    # NEW code -- 2024-09-17
     # check the imputation panel file
     if args.verbose:
         print(f"  - Checking the imputation panel file: [{args.imputation_panel}].")
@@ -489,154 +480,140 @@ def germline(args):
         sys.exit(1)
 
     # Beagle gets half of the threads, but at least one -- 2026-11-09
-    nthreads_downsample = max(1, args.nthreads // 2)
+    # Renamed from nthreads_downsample: it is the number of Beagle threads, nothing is downsampled -- 2026-12-07
+    beagle_threads = max(1, args.nthreads // 2)
     if args.debug:
-        print(f"  -- DEBUGGING: number of threads used: {args.nthreads}; Beagle uses {nthreads_downsample}.")
+        print(f"  -- DEBUGGING: number of threads used: {args.nthreads}; Beagle uses {beagle_threads}.")
 
     joblst = []
     for jobid in regions:
-            if args.verbose:
-                print(f"  - Starting germline variant calling for region {jobid}.")
+        if args.verbose:
+            print(f"  - Starting germline variant calling for region {jobid}.")
 
-            # NEW CODE with bcftools -- 2025-06-05
-            # germline variant calling from mpileup
-            # https://samtools.github.io/bcftools/bcftools.html
-            # https://www.biostars.org/p/425139/
-            # https://www.biostars.org/p/418738/
-            # mpileup a single region
-            # -b list of input BAM files
-            # --regions region to include
-            # --min-MQ Minimum mapping quality for an alignment to be used [0]
-            # --min-BQ Minimum base quality for a base to be considered [13]
-            # --annotate FORMAT/DP
-            # norm -m-both --rm-dup both > split multi-allelics, both INDEL and SNP, into bi-allelic, but remove duplicate alleles based on chrom, pos, ref, alt
-            # --check-ref wx -f > check reference allele (-w warn only; -x fix issues) and use reference data (-f)
-            # what to do when incorrect or missing REF allele is encountered:
-            # exit (e), warn (w), exclude (x), or set/fix (s) bad sites.
-            # The w option can be combined with x and s.
-            # Note that s can swap alleles and will update genotypes (GT) and AC counts,
-            # but will not attempt to fix PL or other fields.
-            # Also note, and this cannot be stressed enough,
-            # that s will NOT fix strand issues in your VCF, do NOT use it for that purpose!!!
-            # (Instead see http://samtools.github.io/bcftools/howtos/plugin.af-dist.html and <https://samtools.github.io/bcftools/howtos/plugin.fixref.html>.)
-            # annotate --set-id '%CHROM:%POS:%REF:%ALT' > set ID to CHROM:POS:REF:ALT
-            # filter -e \'ALT !~ "^[ATGC]$"\ > to remove non-ATGC bases
-            # +fill-tags -Oz > fill tag (the INFO field) and compress output
+        # Germline variant calling with bcftools (see generate_bcftools_command())
+        # https://samtools.github.io/bcftools/bcftools.html
+        # https://www.biostars.org/p/425139/
+        # https://www.biostars.org/p/418738/
+        # mpileup a single region
+        # -b list of input BAM files
+        # --regions region to include
+        # --min-MQ Minimum mapping quality for an alignment to be used [0]
+        # --min-BQ Minimum base quality for a base to be considered [13]
+        # --annotate FORMAT/DP
+        # norm -m-both --rm-dup both > split multi-allelics, both INDEL and SNP, into bi-allelic, but remove duplicate alleles based on chrom, pos, ref, alt
+        # --check-ref wx -f > check reference allele (-w warn only; -x fix issues) and use reference data (-f)
+        # what to do when incorrect or missing REF allele is encountered:
+        # exit (e), warn (w), exclude (x), or set/fix (s) bad sites.
+        # The w option can be combined with x and s.
+        # Note that s can swap alleles and will update genotypes (GT) and AC counts,
+        # but will not attempt to fix PL or other fields.
+        # Also note, and this cannot be stressed enough,
+        # that s will NOT fix strand issues in your VCF, do NOT use it for that purpose!!!
+        # (Instead see http://samtools.github.io/bcftools/howtos/plugin.af-dist.html and <https://samtools.github.io/bcftools/howtos/plugin.fixref.html>.)
+        # annotate --set-id '%CHROM:%POS:%REF:%ALT' > set ID to CHROM:POS:REF:ALT
+        # filter -e \'ALT !~ "^[ATGC]$"\ > to remove non-ATGC bases
+        # +fill-tags -Oz > fill tag (the INFO field) and compress output
 
-            # the full command
-            # bcftools mpileup -b /path/to/MonopogenLite/example/Bam/chr22.filter.bam.lst --check-ref wx --fasta-ref /path/to/PLINK/references/fasta/hg38.fa --regions chr22 --min-MQ 20 --min-BQ 20 --annotate FORMAT/DP
-            # | bcftools norm -m-both --rm-dup both --check-ref wx --fasta-ref /path/to/references/fasta/hg38.fa
-            # | bcftools annotate --set-id '%CHROM:%POS:%REF:%ALT'
-            # | bcftools filter --exclude 'ALT !~ "^[ATCG]$"'
-            # | bcftools +fill-tags -Oz -o /path/to/MonopogenLite/example/germline_test/chr22.gl.vcf.gz
-            cmd1 = generate_bcftools_command(bam_filter, jobid, args.reference, str(out_path))
+        # the full command
+        # bcftools mpileup -b /path/to/MonopogenLite/example/Bam/chr22.filter.bam.lst --check-ref wx --fasta-ref /path/to/PLINK/references/fasta/hg38.fa --regions chr22 --min-MQ 20 --min-BQ 20 --annotate FORMAT/DP
+        # | bcftools norm -m-both --rm-dup both --check-ref wx --fasta-ref /path/to/references/fasta/hg38.fa
+        # | bcftools annotate --set-id '%CHROM:%POS:%REF:%ALT'
+        # | bcftools filter --exclude 'ALT !~ "^[ATCG]$"'
+        # | bcftools +fill-tags -Oz -o /path/to/MonopogenLite/example/germline_test/chr22.gl.vcf.gz
+        cmd1 = generate_bcftools_command(bam_filter, jobid, args.reference, str(out_path))
 
-            # NEW code -- 2024-09-17
-            if args.verbose:
-                print(f"    * germline variant calling")
-            if args.debug:
-                print(f"    -- DEBUGGING: Command to run: {cmd1}")
+        if args.verbose:
+            print(f"    * germline variant calling")
+        if args.debug:
+            print(f"    -- DEBUGGING: Command to run: {cmd1}")
 
-            # NEW code -- 2025-06-05
-            # germline variant phasing of genotype probabilities
-            cmd3 = generate_beagle_cmd_gp(jobid, str(out_path), imputation_vcf, chrom_label, nthreads_downsample)
+        # germline variant phasing of genotype probabilities
+        cmd3 = generate_beagle_cmd_gp(jobid, str(out_path), imputation_vcf, chrom_label, beagle_threads)
 
-            # NEW code -- 2025-06-05
-            if args.verbose:
-                print(f"    * germline variant phasing of genotype probabilities")
-            if args.debug:
-                print(f"    -- DEBUGGING: Command to run: {cmd3}")
+        if args.verbose:
+            print(f"    * germline variant phasing of genotype probabilities")
+        if args.debug:
+            print(f"    -- DEBUGGING: Command to run: {cmd3}")
 
-            # NEW code -- 2025-06-05
-            # germline variant phasing of genotypes
-            # cmd5 = java + " -Xmx20g -jar " + beagle +  " gt=" +  out + "/germline/" +  jobid + ".germline.vcf"  +  " ref=" +  imputation_vcf  +  "  chrom=" + record[0]  + " out="   +  out + "/germline/" + jobid+ ".phased " + "impute=false modelscale=2 nthreads=" + nthreads_downsample + " gprobs=true niterations=0"
-            # cmd5 = cmd5 + "\n" + "rm -v " +  out + "/germline/" +  jobid + ".germline.vcf"
-            cmd5 = generate_beagle_cmd_gt(jobid, str(out_path), imputation_vcf, chrom_label, nthreads_downsample)
+        # germline variant phasing of genotypes
+        # cmd5 = java + " -Xmx20g -jar " + beagle +  " gt=" +  out + "/germline/" +  jobid + ".germline.vcf"  +  " ref=" +  imputation_vcf  +  "  chrom=" + record[0]  + " out="   +  out + "/germline/" + jobid+ ".phased " + "impute=false modelscale=2 nthreads=" + nthreads_downsample + " gprobs=true niterations=0"
+        # cmd5 = cmd5 + "\n" + "rm -v " +  out + "/germline/" +  jobid + ".germline.vcf"
+        cmd5 = generate_beagle_cmd_gt(jobid, str(out_path), imputation_vcf, chrom_label, beagle_threads)
 
-            # NEW code -- 2024-09-17
-            if args.verbose:
-                print(f"    * germline variant phasing of genotypes")
-            if args.debug:
-                print(f"    -- DEBUGGING: Command to run: {cmd5}")
+        if args.verbose:
+            print(f"    * germline variant phasing of genotypes")
+        if args.debug:
+            print(f"    -- DEBUGGING: Command to run: {cmd5}")
 
-            # NEW code -- 2025-06-05
-            # Use build_sample_commands and write_job_script to generate job scripts
-            # These should replace the above job script generation logic.
-            # Assumes build_sample_commands(samples, chr, out_path, args) returns a list of (jobid, command) tuples.
-            # Since the current function is per-region, we need to adapt the context.
-            # Here, we use the current jobid and command composition as a single job, so we simulate the API.
-            # If build_sample_commands and write_job_script are available, use them here.
-            # (If not, they need to be integrated from external code.)
-            # OBSOLETE code -- 2024-09-17
-            # The genotype field typically indicates whether a variant is present in an individual. For example:
-            # - 0/0 means the individual is homozygous for the reference allele (no variation).
-            # - 0/1 means the individual is heterozygous, carrying one reference allele and one alternate allele.
-            # - 1/1 means the individual is homozygous for the alternate allele.
-            # Filtering out 0/0 calls means you are removing positions where the individual has
-            # the reference allele on both chromosomes and no variant.
-            # To increase computational efficiency, we could filter out 0/0 calls from the VCF file
-            # when it concerns one sample. However, it is not useful in all cases. For instance,
-            # when you are working with multiple samples, you might want to keep the 0/0 calls
-            # to identify the reference allele frequency and to perform population genetics analyses.
-            # The following command filters out 0/0 calls from the VCF file when it concerns one sample
-            # and writes the output to a new VCF file conditional on a flag -z, --homozygote-filter.
-            # However, after careful consideration this has changed to always keep the 0/0 calls.
-            # If not, we artificially create missing data, where there is none. It is better
-            # to filter 0/0 calls later prior to downstream genetic analyses.
-            # if N_sample == 1:
-            # 	if args.homozygote_filter:
-            # 		cmd4 = "zless -S " +  out + "/germline/" + jobid + ".gp.vcf.gz | grep -v  0/0  > " +  out + "/germline/" + jobid + ".germline.vcf"
-            # elif N_sample > 1:
-            # 	cmd4 = "zless -S " +  out + "/germline/" + jobid + ".gp.vcf.gz   > " +  out + "/germline/" + jobid + ".germline.vcf"
-            # f_out.write(cmd4 + "\n")
+        # OBSOLETE code -- 2024-09-17
+        # The genotype field typically indicates whether a variant is present in an individual. For example:
+        # - 0/0 means the individual is homozygous for the reference allele (no variation).
+        # - 0/1 means the individual is heterozygous, carrying one reference allele and one alternate allele.
+        # - 1/1 means the individual is homozygous for the alternate allele.
+        # Filtering out 0/0 calls means you are removing positions where the individual has
+        # the reference allele on both chromosomes and no variant.
+        # To increase computational efficiency, we could filter out 0/0 calls from the VCF file
+        # when it concerns one sample. However, it is not useful in all cases. For instance,
+        # when you are working with multiple samples, you might want to keep the 0/0 calls
+        # to identify the reference allele frequency and to perform population genetics analyses.
+        # The following command filters out 0/0 calls from the VCF file when it concerns one sample
+        # and writes the output to a new VCF file conditional on a flag -z, --homozygote-filter.
+        # However, after careful consideration this has changed to always keep the 0/0 calls.
+        # If not, we artificially create missing data, where there is none. It is better
+        # to filter 0/0 calls later prior to downstream genetic analyses.
+        # if N_sample == 1:
+        # 	if args.homozygote_filter:
+        # 		cmd4 = "zless -S " +  out + "/germline/" + jobid + ".gp.vcf.gz | grep -v  0/0  > " +  out + "/germline/" + jobid + ".germline.vcf"
+        # elif N_sample > 1:
+        # 	cmd4 = "zless -S " +  out + "/germline/" + jobid + ".gp.vcf.gz   > " +  out + "/germline/" + jobid + ".germline.vcf"
+        # f_out.write(cmd4 + "\n")
 
-            # Fixme: Uncommented, because this causes per sample-jobs.
-            # commands = build_sample_commands(samples, record[0], out_path, args)
-            # for jobid, (_, command) in enumerate(commands):
-            # 	write_job_script(jobid, command, out_path, version=VERSION, verbose=args.verbose)
-            # for jobid, (_, command) in enumerate(commands):
-            # 	script_path = write_job_script(jobid, command, out_path, version=VERSION, verbose=args.verbose)
-            # 	joblst.append(f'bash "{script_path}"')
+        # Disabled: this created one job per sample instead of one per region.
+        # commands = build_sample_commands(samples, record[0], out_path, args)
+        # for jobid, (_, command) in enumerate(commands):
+        # 	write_job_script(jobid, command, out_path, version=VERSION, verbose=args.verbose)
+        # for jobid, (_, command) in enumerate(commands):
+        # 	script_path = write_job_script(jobid, command, out_path, version=VERSION, verbose=args.verbose)
+        # 	joblst.append(f'bash "{script_path}"')
 
+        # Compose the steps requested with --step; one job per region -- 2026-11-09
+        # The unphased VCF is sorted and indexed right after calling, so it is kept even if phasing fails.
+        unphased_vcf = f"{out_path}/monopogen_{jobid}.vcf.gz"
+        sorted_vcf = f"{out_path}/monopogen_{jobid}_sorted.vcf.gz"
+        cmd_sort = f"{bcftools} sort {unphased_vcf} -Oz -o {sorted_vcf} && {bcftools} index -t {sorted_vcf}"
 
-            # Compose the steps requested with --step; one job per region -- 2026-11-09
-            # The unphased VCF is sorted and indexed right after calling, so it is kept even if phasing fails.
-            unphased_vcf = f"{out_path}/monopogen_{jobid}.vcf.gz"
-            sorted_vcf = f"{out_path}/monopogen_{jobid}_sorted.vcf.gz"
-            cmd_sort = f"{bcftools} sort {unphased_vcf} -Oz -o {sorted_vcf} && {bcftools} index -t {sorted_vcf}"
+        # Beagle stops with an error on a VCF without variants; skip phasing for such a region instead of failing the job.
+        def unless_no_variants(cmd):
+            return (f'if [ -z "$({bcftools} view -H {unphased_vcf} | head -n 1)" ]; '
+                    f'then echo "No variants called in {jobid}; skipping Beagle."; else {cmd}; fi')
 
-            # Beagle stops with an error on a VCF without variants; skip phasing for such a region instead of failing the job.
-            def unless_no_variants(cmd):
-                return (f'if [ -z "$({bcftools} view -H {unphased_vcf} | head -n 1)" ]; '
-                        f'then echo "No variants called in {jobid}; skipping Beagle."; else {cmd}; fi')
+        step_commands = {
+            "varScan": [cmd1, cmd_sort],
+            "varProb": [unless_no_variants(cmd3)],
+            "varPhasing": [cmd5],
+            "all": [cmd1, cmd_sort, unless_no_variants(f"{cmd3} && {cmd5}")],
+        }
+        required_input = {"varProb": unphased_vcf,
+                          "varPhasing": f"{out_path}/monopogen_{jobid}.gp.vcf.gz"}.get(args.step)
+        if required_input and not args.norun and not Path(required_input).is_file():
+            print(f"ERROR: --step {args.step} needs [{required_input}], which does not exist. Run the previous step first.")
+            sys.exit(1)
+        full_cmd = " && ".join(step_commands[args.step])
+        if args.debug:
+            print(f"  -- DEBUGGING: The full command for region {jobid} (step {args.step}) is\n{full_cmd}.")
 
-            step_commands = {
-                "varScan": [cmd1, cmd_sort],
-                "varProb": [unless_no_variants(cmd3)],
-                "varPhasing": [cmd5],
-                "all": [cmd1, cmd_sort, unless_no_variants(f"{cmd3} && {cmd5}")],
-            }
-            required_input = {"varProb": unphased_vcf,
-                              "varPhasing": f"{out_path}/monopogen_{jobid}.gp.vcf.gz"}.get(args.step)
-            if required_input and not args.norun and not Path(required_input).is_file():
-                print(f"ERROR: --step {args.step} needs [{required_input}], which does not exist. Run the previous step first.")
-                sys.exit(1)
-            full_cmd = " && ".join(step_commands[args.step])
-            if args.debug:
-                print(f"  -- DEBUGGING: The full command for region {jobid} (step {args.step}) is\n{full_cmd}.")
-
-            script_path = write_job_script(jobid, full_cmd, out_path, version=VERSION, verbose=args.verbose)
-            joblst.append(f'bash "{script_path}"')
+        script_path = write_job_script(jobid, full_cmd, out_path, version=VERSION, verbose=args.verbose)
+        joblst.append(f'bash "{script_path}"')
 
     # pool the shell scripts in the job list when the norun flag is not set
-    # Each job runs Beagle with nthreads_downsample threads, so run only as many jobs at once as the threads allow.
+    # Each job runs Beagle with beagle_threads threads, so run only as many jobs at once as the threads allow.
     if not args.norun:
-        with Pool(processes=max(1, min(len(joblst), args.nthreads // nthreads_downsample)),
+        with Pool(processes=max(1, min(len(joblst), args.nthreads // beagle_threads)),
                   initializer=setup_logger, initargs=(args.logfile,)) as pool:
             print(f"{VERSION_NAME} v{VERSION} ({VERSION_DATE}) \nMonopogenLite: SNV calling and phasing from single-cell sequencing data.")
             print("\nSettings:")
             print(f"  - App path...............: {args.app_path}")
-            print(f"  - Threads................: {args.nthreads} (downsample for BEAGLE phasing: {nthreads_downsample})")
+            print(f"  - Threads................: {args.nthreads} (Beagle threads per job: {beagle_threads})")
             print(f"  - Debug mode.............: {args.debug}")
             print(f"  - Verbosity..............: {args.verbose}")
             print(f"  - Output.................: {args.out}")
@@ -658,7 +635,7 @@ def germline(args):
         print(f"{VERSION_NAME} v{VERSION} ({VERSION_DATE}) \nMonopogenLite: SNV calling and phasing from single-cell sequencing data.")
         print("\nSettings:")
         print(f"  - App path...............: {args.app_path}")
-        print(f"  - Threads................: {args.nthreads} (downsample for BEAGLE phasing: {nthreads_downsample})")
+        print(f"  - Threads................: {args.nthreads} (Beagle threads per job: {beagle_threads})")
         print(f"  - Debug mode.............: {args.debug}")
         print(f"  - Verbosity..............: {args.verbose}")
         print(f"  - Output.................: {args.out}")
@@ -822,7 +799,9 @@ def preProcess(args):
     if not args.out:
         print(f"ERROR: Output directory not specified!")
         sys.exit(1)
-    prepare_output_dirs(args.out, ['preprocess', 'scripts'], verbose=args.verbose)
+    # The empty preprocess/ and scripts/ folders are no longer created; nothing uses them. BamFilter() creates OUT/Bam -- 2026-12-07
+    # prepare_output_dirs(args.out, ['preprocess', 'scripts'], verbose=args.verbose)
+    Path(args.out).mkdir(parents=True, exist_ok=True)
 
     sample = []
     # Check the existence of the bam files -- 2024-09-17
@@ -873,16 +852,16 @@ def preProcess(args):
                 if args.debug:
                     print(f"  -- DEBUGGING: chromosome [{chrom}]")
                 para_single = dict(
-                    chr="chr" + str(chrom), # Add the chromosome number to the chromosome name, make strings of the numbers
+                    chrom="chr" + str(chrom), # Add the chromosome number to the chromosome name, make strings of the numbers
                     out=str(Path(args.out)),
-                    id=record[0], # record[0] is the sample ID and this assigned here
+                    sample_id=record[0], # record[0] is the sample ID and this assigned here
                     bamFile=record[1], # record[1] is the path to the bam file and this assigned here
                     max_mismatch=args.max_mismatch,
                     samtools=samtools,
-                    platform_library=args.platform_library,  # new code -- 2024-09-16
-                    verbose=args.verbose,  # new code -- 2024-09-17
-                    debug=args.debug,  # new code -- 2024-09-17
-                    min_read_length=args.min_read_length,  # new code -- 2024-09-18
+                    platform_library=args.platform_library,
+                    verbose=args.verbose,
+                    debug=args.debug,
+                    min_read_length=args.min_read_length,
                     umi_collapse=umi_collapse,  # Pass umi_collapse flag
                     umi_tag=umi_tag  # Pass umi_tag if provided
                 )
@@ -909,16 +888,16 @@ def preProcess(args):
                 if args.debug:
                     print(f"  -- DEBUGGING: chromosome [{chrom}]")
                 para_single = dict(
-                    chr="chr" + chrom, # Add the chromosome number to the chromosome name
+                    chrom="chr" + chrom, # Add the chromosome number to the chromosome name
                     out=str(Path(args.out)),
-                    id=record[0], # record[0] is the sample ID and this assigned here
+                    sample_id=record[0], # record[0] is the sample ID and this assigned here
                     bamFile=record[1], # record[1] is the path to the bam file and this assigned here
                     max_mismatch=args.max_mismatch,
                     samtools=samtools,
-                    platform_library=args.platform_library,  # new code -- 2024-09-16
-                    verbose=args.verbose,  # new code -- 2024-09-17
-                    debug=args.debug,  # new code -- 2024-09-17
-                    min_read_length=args.min_read_length,  # new code -- 2024-09-18
+                    platform_library=args.platform_library,
+                    verbose=args.verbose,
+                    debug=args.debug,
+                    min_read_length=args.min_read_length,
                     umi_collapse=umi_collapse,  # Pass umi_collapse flag
                     umi_tag=umi_tag  # Pass umi_tag if provided
                 )
@@ -946,20 +925,23 @@ def preProcess(args):
 
     # Relocating read count based on new count_and_filter_reads() function (Teresa with help of ClaudeAI -- 09-11-2026)
     for para in para_lst:
-        count_and_filter_reads(para["bamFile"], para["chr"], para["max_mismatch"], para["min_read_length"])
+        count_and_filter_reads(para["bamFile"], para["chrom"], para["max_mismatch"], para["min_read_length"])
 
-    # NEW CODE: Create bam file list for chromosomes 1-22, X
-    if args.verbose:
-        print(f"> Creating the bam file list for each chromosome, 1-22, X.")
-    out_path = Path(args.out)
-    for chr in list(range(1, 23)) + ["X"]:
-        if args.debug:
-            print(f"  -- DEBUGGING: chromosome [{chr}]")
-        bamlist_path = out_path / "Bam" / f"chr{chr}.filter.bam.lst"
-        with bamlist_path.open("w") as bamlist:
-            for s in sample:
-                bam_file = out_path / "Bam" / f"{s}_chr{chr}.filter.bam"
-                bamlist.write(str(bam_file) + "\n")
+    # Disabled -- 2026-12-07: germline builds the per-chromosome BAM lists of the whole study itself
+    # (OUT/ListedBamsPerChr/chrN.lst, see build_chromosome_bam_list()); nothing reads these per-sample lists.
+    # Kept as comments while testing.
+    # # Create bam file list for chromosomes 1-22, X
+    # if args.verbose:
+    #     print(f"> Creating the bam file list for each chromosome, 1-22, X.")
+    # out_path = Path(args.out)
+    # for chr in list(range(1, 23)) + ["X"]:
+    #     if args.debug:
+    #         print(f"  -- DEBUGGING: chromosome [{chr}]")
+    #     bamlist_path = out_path / "Bam" / f"chr{chr}.filter.bam.lst"
+    #     with bamlist_path.open("w") as bamlist:
+    #         for s in sample:
+    #             bam_file = out_path / "Bam" / f"{s}_chr{chr}.filter.bam"
+    #             bamlist.write(str(bam_file) + "\n")
 
     # Disabled -- 2026-11-09: args.study never exists, so this wrote a runGermline_study.sh that sorted a non-existent VCF.
     # # Write a SLURM/script file for preprocessing using the shared helper
@@ -1119,7 +1101,6 @@ python MonopogenLite.py germline --help\n\n
     if getattr(args, "verbose", False):
         log_tool_versions(logger, args)
 
-    # Updated code -- 2024-09-17
     # set paths for tools
     global samtools, bcftools, vcftools, bgzip, java, beagle
 
