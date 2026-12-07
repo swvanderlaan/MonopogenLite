@@ -141,7 +141,7 @@ python src/MonopogenLite.py preProcess \
 sampleA,/path/to/sampleA/outs/possorted_genome_bam.bam
 ```
 
-For chromosomes 1–22 and X, `preProcess` writes `OUT/Bam/<sampleID>_chrN.filter.bam` (indexed). Reads are removed when they are unmapped, have `--max-mismatch` or more mismatches (`NM` tag, or `nM` for STAR-based BAMs; the default of 3 keeps reads with at most 2 mismatches, as in the original `Monopogen`), or are shorter than `--min-read-length` (default 30). Duplicate reads are kept: they add depth, and base and mapping quality filters in `bcftools` handle PCR errors.
+For chromosomes 1–22 and X, `preProcess` writes `OUT/Bam/<sampleID>_chrN.filter.bam` (indexed). Reads are removed when they are unmapped, secondary, QC-failed or flagged as duplicate (the reads `bcftools mpileup` ignores anyway), have `--max-mismatch` or more mismatches (`NM` tag, or `nM` for STAR-based BAMs; the default of 3 keeps reads with at most 2 mismatches, as in the original `Monopogen`), or are shorter than `--min-read-length` (default 30). The number of reads removed for each reason and the number written are logged and saved per chromosome in `OUT/Bam/<sampleID>.filter_stats.tsv`. If the input BAM names its contigs without `chr` (`1` instead of `chr1`), the prefix is added in the filtered BAM.
 
 | Data | Aligner | `--platform-library` | UMI | `--umi-collapse` |
 | --- | --- | --- | --- | --- |
@@ -215,7 +215,7 @@ Dr. Sander W. van der Laan has received Roche funding for unrelated work.
 
 #### 📦 Changes log
     
-    _Version:_      v1.4.16</br>
+    _Version:_      v1.4.17</br>
     _Last update:_  2026-12-07</br>
     _Changes:_      see CHANGELOG.md</br>
     _Written by:_   Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com.</br>

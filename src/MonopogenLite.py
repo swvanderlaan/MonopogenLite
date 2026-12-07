@@ -58,7 +58,7 @@ from germline import *
 
 # Version and license information
 VERSION_NAME = 'MonopogenLite'
-VERSION = '1.4.16'
+VERSION = '1.4.17'
 VERSION_DATE = '2026-12-07'
 COPYRIGHT = 'Copyright 1979-2026. Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science.'
 COPYRIGHT_TEXT = '''
@@ -374,9 +374,11 @@ def generate_bcftools_command(bam_filter, region, reference, out):
         out (str): Output directory where the VCF file will be saved.
     """
     # mpileup only computes the genotype likelihoods (PL); bcftools call computes the genotypes from them.
+    # --skip-any-set spells out mpileup's default (unmapped, secondary, QC-failed and duplicate reads are not used);
+    # preProcess already removes these reads, see BamFilter() -- 2026-12-07
     bcf = q(bcftools)
     return (
-        f"{bcf} mpileup -b {q(str(bam_filter))} --fasta-ref {q(reference)} --regions {q(region)} --min-MQ 20 --min-BQ 20 --annotate FORMAT/DP "
+        f"{bcf} mpileup -b {q(str(bam_filter))} --fasta-ref {q(reference)} --regions {q(region)} --skip-any-set UNMAP,SECONDARY,QCFAIL,DUP --min-MQ 20 --min-BQ 20 --annotate FORMAT/DP "
         f"| {bcf} call -mv -Ou "
         f"| {bcf} norm -m-both --rm-dup both --check-ref wx --fasta-ref {q(reference)} "
         f"| {bcf} annotate --set-id '%CHROM:%POS:%REF:%ALT' "
@@ -782,128 +784,130 @@ def germline(args):
         fail(f"{len(failed_jobs)} of {len(joblst)} job(s) failed: {', '.join(failed_jobs)}. See the job logs in [{out_path.resolve() / 'logs' / 'jobs'}].")
     logger.info(f"All {len(joblst)} job(s) for {chrom_label} finished.")
 
-# Added by Teresa with help of ClaudeAI (09-11-26).
-def resolve_contig(bam, chrom):
-    """
-    Return the contig name used for a chromosome in a BAM file (e.g. '1' OR 'chr1') or None.
-    This function is used in count_and_filter_reads() to resolve how the chromosomes are named in a BAM file.
-
-    Args:
-        bam (pysam.AlignmentFile): Open BAM file to be filtered in count_and_filter_reads().
-        chrom (str or int): Chromosome label to look up, either with or without 'chr' prefix.
-    """
-    name = str(chrom)
-    bare_name = name[3:] if name.startswith("chr") else name
-    refs = set(bam.references)
-    for candidate in ("chr" + bare_name, bare_name):
-        if candidate in refs:
-            return candidate
-    return None
-
-# ADDED by Damian, made with ChatGPT. Edited by Teresa with help of ClaudeAI (09-11-26).
-def count_and_filter_reads(bam_path, chrom, max_mismatch, min_read_length):
-    """
-    Count and filter reads per chromosome in a BAM file, tracking discarded reads based on max_mismatch and min_read_length.
-
-    Args:
-        bam_path (str): Path to the BAM file.
-        chrom (str): Chromosome number.
-        max_mismatch (int): Maximum allowed mismatches for reads.
-        min_read_length (int): Minimum length of reads.
-
-    Returns:
-        tuple: Total reads, reads skipped due to being unmapped, discarded reads due to mismatch, secondary/supplementary reads skipped due to None type, discarded reads due to length, and retained reads.
-    """
-    # bamfile = pysam.AlignmentFile(bam_path, "rb")
-
-    chrom_label = "chr" + str(chrom).removeprefix("chr")
-    total_reads = 0
-    skipped_unmapped = 0
-    discarded_mismatch = 0
-    skipped_Nonetype = 0
-    discarded_length = 0
-    retained_reads = 0
-
-    # for read in bamfile.fetch():
-    #     total_reads += 1
-
-    #     # Skip unmapped reads — they carry no alignment position, no NM tag,
-    #     # and query_sequence is None for mate-rescued unmapped entries.
-    #     if read.is_unmapped:
-    #         continue
-
-    #     # Check mismatch
-    #     mismatch_count = read.get_tag('NM') if read.has_tag('NM') else 0
-    #     if mismatch_count > max_mismatch:
-    #         discarded_mismatch += 1
-    #         continue  # Discard read if mismatch count exceeds max_mismatch
-
-    #     # query_sequence is None for secondary/supplementary alignments that
-    #     # omit the sequence field; skip them rather than crashing on len().
-    #     if read.query_sequence is None:
-    #         continue
-
-    #     # Check read length
-    #     if len(read.query_sequence) < min_read_length:
-    #         discarded_length += 1
-    #         continue  # Discard read if it is shorter than the minimum length
-
-    #     retained_reads += 1
-
-    # bamfile.close()
-
-    # Altered version of filtering step above that incorporates resolve_contig() (Teresa -- 09-11-26).
-    with pysam.AlignmentFile(bam_path, "rb") as bam:
-        contig = resolve_contig(bam, chrom)
-        # Ensure contig for chromosome in the BAM file is correct.
-        if contig is None:
-            logger.warning(f"Contig for {chrom_label} not found in {bam_path}.")
-            return None
-        for read in bam.fetch(contig):
-            total_reads += 1
-
-            # Skip unmapped reads — they carry no alignment position, no NM tag, and query_sequence is None for mate-rescued unmapped entries.
-            if read.is_unmapped:
-                skipped_unmapped += 1
-                continue
-
-            # Check mismatch: NM first, then nM (STARsolo/CellRanger), as in BamFilter() in germline.py.
-            # Reads without either tag cannot be judged on mismatches and are not discarded here.
-            if read.has_tag('NM'):
-                mismatch_count = read.get_tag('NM')
-            elif read.has_tag('nM'):
-                mismatch_count = read.get_tag('nM')
-            else:
-                mismatch_count = None
-            if mismatch_count is not None and mismatch_count >= max_mismatch:
-                discarded_mismatch += 1
-                continue  # Discard read if mismatch count meets or exceeds max_mismatch
-
-            # query_sequence is None for secondary/supplementary alignments that omit the sequence field; skip them rather than crashing on len().
-            if read.query_sequence is None:
-                skipped_Nonetype += 1
-                continue
-
-            # Check read length
-            if len(read.query_sequence) < min_read_length:
-                discarded_length += 1
-                continue  # Discard read if it is shorter than the minimum length
-
-            retained_reads += 1
-
-    # Log the filtering results # Combined seperate logger.info() lines into one to avoid results from different chromosomes overlapping (Teresa 09-11-26).
-    logger.info(
-        f"BAM File: {bam_path}\n"
-        f"Chromosome: {chrom_label}\n"
-        f"Total Reads: {total_reads}\n"
-        f"Discarded unmapped sequences: {skipped_unmapped}\n"
-        f"Discarded (mismatch >= {max_mismatch}): {discarded_mismatch}\n"
-        f"Discarded 'Nonetype' sequences: {skipped_Nonetype}\n"
-        f"Discarded (length < {min_read_length}): {discarded_length}\n"
-        f"Retained Reads: {retained_reads}"
-    )
-
-    return total_reads, skipped_unmapped, discarded_mismatch, skipped_Nonetype, discarded_length, retained_reads
+# Disabled -- 2026-12-07: BamFilter() in germline.py now counts the reads while filtering (one pass instead of two),
+# including the reads removed as flagged duplicates and by UMI collapsing. Kept as comments while testing.
+# # Added by Teresa with help of ClaudeAI (09-11-26).
+# def resolve_contig(bam, chrom):
+#     """
+#     Return the contig name used for a chromosome in a BAM file (e.g. '1' OR 'chr1') or None.
+#     This function is used in count_and_filter_reads() to resolve how the chromosomes are named in a BAM file.
+#
+#     Args:
+#         bam (pysam.AlignmentFile): Open BAM file to be filtered in count_and_filter_reads().
+#         chrom (str or int): Chromosome label to look up, either with or without 'chr' prefix.
+#     """
+#     name = str(chrom)
+#     bare_name = name[3:] if name.startswith("chr") else name
+#     refs = set(bam.references)
+#     for candidate in ("chr" + bare_name, bare_name):
+#         if candidate in refs:
+#             return candidate
+#     return None
+#
+# # ADDED by Damian, made with ChatGPT. Edited by Teresa with help of ClaudeAI (09-11-26).
+# def count_and_filter_reads(bam_path, chrom, max_mismatch, min_read_length):
+#     """
+#     Count and filter reads per chromosome in a BAM file, tracking discarded reads based on max_mismatch and min_read_length.
+#
+#     Args:
+#         bam_path (str): Path to the BAM file.
+#         chrom (str): Chromosome number.
+#         max_mismatch (int): Maximum allowed mismatches for reads.
+#         min_read_length (int): Minimum length of reads.
+#
+#     Returns:
+#         tuple: Total reads, reads skipped due to being unmapped, discarded reads due to mismatch, secondary/supplementary reads skipped due to None type, discarded reads due to length, and retained reads.
+#     """
+#     # bamfile = pysam.AlignmentFile(bam_path, "rb")
+#
+#     chrom_label = "chr" + str(chrom).removeprefix("chr")
+#     total_reads = 0
+#     skipped_unmapped = 0
+#     discarded_mismatch = 0
+#     skipped_Nonetype = 0
+#     discarded_length = 0
+#     retained_reads = 0
+#
+#     # for read in bamfile.fetch():
+#     #     total_reads += 1
+#
+#     #     # Skip unmapped reads — they carry no alignment position, no NM tag,
+#     #     # and query_sequence is None for mate-rescued unmapped entries.
+#     #     if read.is_unmapped:
+#     #         continue
+#
+#     #     # Check mismatch
+#     #     mismatch_count = read.get_tag('NM') if read.has_tag('NM') else 0
+#     #     if mismatch_count > max_mismatch:
+#     #         discarded_mismatch += 1
+#     #         continue  # Discard read if mismatch count exceeds max_mismatch
+#
+#     #     # query_sequence is None for secondary/supplementary alignments that
+#     #     # omit the sequence field; skip them rather than crashing on len().
+#     #     if read.query_sequence is None:
+#     #         continue
+#
+#     #     # Check read length
+#     #     if len(read.query_sequence) < min_read_length:
+#     #         discarded_length += 1
+#     #         continue  # Discard read if it is shorter than the minimum length
+#
+#     #     retained_reads += 1
+#
+#     # bamfile.close()
+#
+#     # Altered version of filtering step above that incorporates resolve_contig() (Teresa -- 09-11-26).
+#     with pysam.AlignmentFile(bam_path, "rb") as bam:
+#         contig = resolve_contig(bam, chrom)
+#         # Ensure contig for chromosome in the BAM file is correct.
+#         if contig is None:
+#             logger.warning(f"Contig for {chrom_label} not found in {bam_path}.")
+#             return None
+#         for read in bam.fetch(contig):
+#             total_reads += 1
+#
+#             # Skip unmapped reads — they carry no alignment position, no NM tag, and query_sequence is None for mate-rescued unmapped entries.
+#             if read.is_unmapped:
+#                 skipped_unmapped += 1
+#                 continue
+#
+#             # Check mismatch: NM first, then nM (STARsolo/CellRanger), as in BamFilter() in germline.py.
+#             # Reads without either tag cannot be judged on mismatches and are not discarded here.
+#             if read.has_tag('NM'):
+#                 mismatch_count = read.get_tag('NM')
+#             elif read.has_tag('nM'):
+#                 mismatch_count = read.get_tag('nM')
+#             else:
+#                 mismatch_count = None
+#             if mismatch_count is not None and mismatch_count >= max_mismatch:
+#                 discarded_mismatch += 1
+#                 continue  # Discard read if mismatch count meets or exceeds max_mismatch
+#
+#             # query_sequence is None for secondary/supplementary alignments that omit the sequence field; skip them rather than crashing on len().
+#             if read.query_sequence is None:
+#                 skipped_Nonetype += 1
+#                 continue
+#
+#             # Check read length
+#             if len(read.query_sequence) < min_read_length:
+#                 discarded_length += 1
+#                 continue  # Discard read if it is shorter than the minimum length
+#
+#             retained_reads += 1
+#
+#     # Log the filtering results # Combined seperate logger.info() lines into one to avoid results from different chromosomes overlapping (Teresa 09-11-26).
+#     logger.info(
+#         f"BAM File: {bam_path}\n"
+#         f"Chromosome: {chrom_label}\n"
+#         f"Total Reads: {total_reads}\n"
+#         f"Discarded unmapped sequences: {skipped_unmapped}\n"
+#         f"Discarded (mismatch >= {max_mismatch}): {discarded_mismatch}\n"
+#         f"Discarded 'Nonetype' sequences: {skipped_Nonetype}\n"
+#         f"Discarded (length < {min_read_length}): {discarded_length}\n"
+#         f"Retained Reads: {retained_reads}"
+#     )
+#
+#     return total_reads, skipped_unmapped, discarded_mismatch, skipped_Nonetype, discarded_length, retained_reads
 
 # Function to perform pre-processing of bam files -- 2024-08-08
 def preProcess(args):
@@ -1065,12 +1069,27 @@ def preProcess(args):
 
     # Run the BamFilter function in parallel for each chromosome from the germline.py module -- 2024-09-16
     # The initializer attaches the log file in each worker, so BamFilter messages reach --logfile -- 2026-11-09
-    with Pool(processes=args.nthreads, initializer=setup_logger, initargs=(args.logfile,)) as pool:
+    with Pool(processes=args.nthreads, initializer=setup_logger, initargs=(args.logfile, args.log_level)) as pool:
         result = pool.map(BamFilter, para_lst)
 
-    # Relocating read count based on new count_and_filter_reads() function (Teresa with help of ClaudeAI -- 09-11-2026)
-    for para in para_lst:
-        count_and_filter_reads(para["bamFile"], para["chrom"], para["max_mismatch"], para["min_read_length"])
+    # Read counts per sample and chromosome, counted by BamFilter() while filtering -- 2026-12-07
+    # One table per sample in OUT/Bam/, for QC across samples; the counts are also in the log.
+    columns = ["sample_id", "chrom", "total", "unmapped", "secondary", "qcfail", "duplicate",
+               "mismatch", "short", "umi_duplicate", "written"]
+    for sample_id in sample:
+        stats_path = Path(args.out) / "Bam" / f"{sample_id}.filter_stats.tsv"
+        with stats_path.open("w") as stats_file:
+            stats_file.write("\t".join(columns) + "\n")
+            for stats in result:
+                if stats["sample_id"] == sample_id:
+                    stats_file.write("\t".join(str(stats[c]) for c in columns) + "\n")
+        logger.info(f"Read counts per chromosome written to [{stats_path}].")
+
+    # Disabled -- 2026-12-07: BamFilter() now counts the reads while filtering; this read every input BAM a second
+    # time, one chromosome after the other, and its counts ignored UMI collapsing. Kept as comments while testing.
+    # # Relocating read count based on new count_and_filter_reads() function (Teresa with help of ClaudeAI -- 09-11-2026)
+    # for para in para_lst:
+    #     count_and_filter_reads(para["bamFile"], para["chrom"], para["max_mismatch"], para["min_read_length"])
 
     # Disabled -- 2026-12-07: germline builds the per-chromosome BAM lists of the whole study itself
     # (OUT/ListedBamsPerChr/chrN.lst, see build_chromosome_bam_list()); nothing reads these per-sample lists.

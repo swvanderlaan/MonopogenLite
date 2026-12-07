@@ -2,6 +2,17 @@
 
 All notable changes to `MonopogenLite` will be documented in this file.
 
+## 🛠️ v1.4.17 -- 2026-12-07
+### BAM filtering in one pass (same calls, smaller BAMs, faster)
+- ⚡ `germline.py` `BamFilter()`: Secondary, QC-failed and duplicate-flagged reads are now removed, as unmapped reads already were. `bcftools mpileup` ignores these reads by default (`--skip-any-set UNMAP,SECONDARY,QCFAIL,DUP`), so the calls do not change, but the filtered BAMs are smaller and `mpileup` reads less. Supplementary reads are kept, as `mpileup` uses them. CellRanger (RNA and ATAC) flags duplicates; STARsolo SmartSeq2 and CEL-Seq2 BAMs usually do not, so for those little changes. Tested on a test BAM with reads of every flag: identical calls before and after, filtered BAM 35% smaller.
+- 🧾 The germline `mpileup` command now spells out `--skip-any-set UNMAP,SECONDARY,QCFAIL,DUP` (its default), so the filter is visible and does not depend on the bcftools default.
+- 📊 `BamFilter()` counts the reads while filtering and logs one message per chromosome: total, removed as unmapped, secondary, QC-failed, flagged duplicate, too many mismatches, too short, UMI duplicates, and written. `preProcess` also writes the counts per chromosome to `OUT/Bam/<sampleID>.filter_stats.tsv`. This replaces `count_and_filter_reads()` and `resolve_contig()` (disabled; kept as comments while testing), which read every input BAM a second time, one chromosome after the other, and whose counts did not include UMI collapsing.
+- ⚡ `BamFilter()` adds the `chr` prefix to the contig names in the header of the filtered BAM while writing it (reads refer to contigs by position, so the reads need no change). This replaces `addChr()` (disabled; kept as comments while testing), which rewrote the whole filtered BAM a second time.
+- 🐛 `preProcess`: The worker processes now get the log level, so `--debug` messages from `BamFilter()` also appear with `--debug`.
+### Documentation
+- 📝 `README.md`: Describes which reads `preProcess` removes, the read count table, and the `chr` prefix. The sentence "Duplicate reads are kept: they add depth" was wrong for CellRanger BAMs and is removed; the duplicate handling per platform follows in the next version.
+
+
 ## 🛠️ v1.4.16 -- 2026-12-07
 ### Input checks
 - 🔒 `germline`: Every line of the region file is checked, not only those of the requested chromosome: start and end must be whole numbers with 1 ≤ start ≤ end. Previously they were not checked and ended up unquoted in the job scripts, so a line like `chr1,1,100;rm -rf ~` would have run `rm -rf ~`. A region listed twice stops the run (it would write the same files twice). Lines for chromosomes other than 1-22 and X are ignored with one warning instead of silently, and listing a whole chromosome together with parts of it gives a warning (they overlap).

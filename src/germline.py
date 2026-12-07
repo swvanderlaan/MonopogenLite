@@ -137,44 +137,46 @@ def validate_user_setting_germline(args):
 #     if args.debug:
 #         logger.debug(f"Germline after check_dependencies()")
 
-# Function to add the chr prefix to the bam file
-def addChr(in_bam, samtools, verbose=False):
-    # edit the sequence names for your output header
-    prefix = 'chr'
-    out_bam=in_bam+"tmp.bam"
-    input_bam = pysam.AlignmentFile(in_bam,"rb")
-    new_head = input_bam.header.to_dict()
-    for seq in new_head['SQ']:
-        if not seq['SN'].startswith(prefix):
-            seq['SN'] = prefix + seq['SN']
-    # create output BAM with newly defined header
-    with pysam.AlignmentFile(out_bam, "wb", header=new_head) as outf:
-        for read in input_bam.fetch():
-            prefixed_chrom = prefix + read.reference_name
-            a = pysam.AlignedSegment(outf.header)
-            a.query_name = read.query_name
-            a.query_sequence = read.query_sequence
-            a.reference_name = prefixed_chrom
-            a.flag = read.flag
-            a.reference_start = read.reference_start
-            a.mapping_quality = read.mapping_quality
-            a.cigar = read.cigar
-            a.next_reference_id = read.next_reference_id
-            a.next_reference_start = read.next_reference_start
-            a.template_length = read.template_length
-            a.query_qualities = read.query_qualities
-            a.tags = read.tags
-            outf.write(a)
-    input_bam.close()
-    # Index and move with explicit error checks; the old os.system("mv -v" + path) call lacked a space,
-    # so with --verbose the renamed BAM silently never replaced the original -- 2026-11-09
-    result = subprocess.run([samtools, "index", out_bam], capture_output=True, text=True)
-    if result.returncode != 0:
-        raise RuntimeError(f"samtools index failed for {out_bam}: {result.stderr.strip()}")
-    os.replace(out_bam, in_bam)
-    os.replace(out_bam + ".bai", in_bam + ".bai")
-    if verbose:
-        logger.info(f"Added the 'chr' prefix to the contig names in [{in_bam}].")
+# Disabled -- 2026-12-07: BamFilter() now adds the 'chr' prefix to the header while writing the filtered BAM,
+# instead of rewriting the whole BAM a second time. Kept as comments while testing.
+# # Function to add the chr prefix to the bam file
+# def addChr(in_bam, samtools, verbose=False):
+#     # edit the sequence names for your output header
+#     prefix = 'chr'
+#     out_bam=in_bam+"tmp.bam"
+#     input_bam = pysam.AlignmentFile(in_bam,"rb")
+#     new_head = input_bam.header.to_dict()
+#     for seq in new_head['SQ']:
+#         if not seq['SN'].startswith(prefix):
+#             seq['SN'] = prefix + seq['SN']
+#     # create output BAM with newly defined header
+#     with pysam.AlignmentFile(out_bam, "wb", header=new_head) as outf:
+#         for read in input_bam.fetch():
+#             prefixed_chrom = prefix + read.reference_name
+#             a = pysam.AlignedSegment(outf.header)
+#             a.query_name = read.query_name
+#             a.query_sequence = read.query_sequence
+#             a.reference_name = prefixed_chrom
+#             a.flag = read.flag
+#             a.reference_start = read.reference_start
+#             a.mapping_quality = read.mapping_quality
+#             a.cigar = read.cigar
+#             a.next_reference_id = read.next_reference_id
+#             a.next_reference_start = read.next_reference_start
+#             a.template_length = read.template_length
+#             a.query_qualities = read.query_qualities
+#             a.tags = read.tags
+#             outf.write(a)
+#     input_bam.close()
+#     # Index and move with explicit error checks; the old os.system("mv -v" + path) call lacked a space,
+#     # so with --verbose the renamed BAM silently never replaced the original -- 2026-11-09
+#     result = subprocess.run([samtools, "index", out_bam], capture_output=True, text=True)
+#     if result.returncode != 0:
+#         raise RuntimeError(f"samtools index failed for {out_bam}: {result.stderr.strip()}")
+#     os.replace(out_bam, in_bam)
+#     os.replace(out_bam + ".bai", in_bam + ".bai")
+#     if verbose:
+#         logger.info(f"Added the 'chr' prefix to the contig names in [{in_bam}].")
 
 # Function to sort and filter the chromosomes -- 2024-09-16
 # 'chrom' and 'sample_id' replace the variable names 'chr' and 'id', which hid Python built-ins -- 2026-12-07
@@ -249,6 +251,15 @@ def BamFilter(myargs):
         logger.warning(f"Unknown platform_library: {platform_library} -- using minimal read group fields.")
     tp['RG'] = [read_group]
 
+    # Add the 'chr' prefix to the contig names in the header of the filtered BAM when the input BAM has none -- 2026-12-07
+    # Reads refer to contigs by their position in the header, not by name, so renaming the contigs in the header
+    # is enough. This replaces addChr(), which read and rewrote the whole filtered BAM a second time.
+    if cnt == 0:
+        for seq in tp['SQ']:
+            if not seq['SN'].startswith("chr"):
+                seq['SN'] = "chr" + seq['SN']
+        logger.info(f"Adding the 'chr' prefix to the contig names in the header of the filtered BAM for {chrom}.")
+
     out_bam = out + "/Bam/" + sample_id + "_" + chrom + ".filter.bam"
     outfile =  pysam.AlignmentFile(out_bam, "wb", header=tp)
 
@@ -268,58 +279,92 @@ def BamFilter(myargs):
             umi_stats["molecules_written"] += 1
         umi_groups.clear()
 
+    # Read counts, collected while filtering; they replace the second pass over every BAM in
+    # count_and_filter_reads() (MonopogenLite.py) -- 2026-12-07
+    stats = {"total": 0, "unmapped": 0, "secondary": 0, "qcfail": 0, "duplicate": 0,
+             "mismatch": 0, "short": 0, "umi_duplicate": 0, "written": 0}
+
     # Process reads
     for s in infile.fetch(search_chr):
-        # Skip unmapped reads — they carry no alignment position and no NM tag
+        stats["total"] += 1
+        # Skip the reads bcftools mpileup ignores anyway (its default --skip-any-set UNMAP,SECONDARY,QCFAIL,DUP):
+        # unmapped, secondary, QC-failed and duplicate reads -- 2026-12-07
+        # Keeping them made the filtered BAMs larger and mpileup slower without changing the calls. CellRanger
+        # (RNA and ATAC) flags duplicates; STARsolo SmartSeq2 and CEL-Seq2 BAMs usually do not. Supplementary
+        # reads are kept, as mpileup uses them.
         if s.is_unmapped:
-            if debug:
-                logger.info(f"Read {s.query_name} is unmapped; skipping.")
+            stats["unmapped"] += 1
+            continue
+        if s.is_secondary:
+            stats["secondary"] += 1
+            continue
+        if s.is_qcfail:
+            stats["qcfail"] += 1
+            continue
+        if s.is_duplicate:
+            stats["duplicate"] += 1
             continue
 
         val = None
         if s.has_tag("NM"):
             if debug:
-                logger.info(f"Read {s.query_name} has NM tag.")
+                logger.debug(f"Read {s.query_name} has NM tag.")
             val = s.get_tag("NM")
         elif s.has_tag("nM"):
             if debug:
-                logger.info(f"Read {s.query_name} has nM tag.")
+                logger.debug(f"Read {s.query_name} has nM tag.")
             val = s.get_tag("nM")
 
         # Filter by mismatch and read length.
         # When neither NM nor nM is present (val is None — e.g. STARsolo SmartSeq2 reads,
         # or aligners that omit the tag) the read cannot be filtered by mismatch, so it passes.
-        if (val is None or val < max_mismatch) and s.query_length >= min_read_length:
+        if val is not None and val >= max_mismatch:
+            stats["mismatch"] += 1
+            continue
+        if s.query_length < min_read_length:
+            stats["short"] += 1
+            continue
+        if debug:
+            logger.debug(f"Read {s.query_name} has {val} mismatches and length {s.query_length}.")
+        # Point every kept read at the single read group of this sample (see header above).
+        s.set_tag("RG", sample_id, value_type="Z")
+        # Write out finished UMI groups before any read at a later position, so the output stays sorted.
+        if umi_groups and s.reference_start != umi_group_pos:
+            flush_umi_groups()
+        if umi_collapse and umi_tag and s.has_tag(umi_tag) and s.has_tag(CELL_BARCODE_TAG):
             if debug:
-                logger.info(f"Read {s.query_name} has {val} mismatches and length {s.query_length}.")
-            # Point every kept read at the single read group of this sample (see header above).
-            s.set_tag("RG", sample_id, value_type="Z")
-            # Write out finished UMI groups before any read at a later position, so the output stays sorted.
-            if umi_groups and s.reference_start != umi_group_pos:
-                flush_umi_groups()
-            if umi_collapse and umi_tag and s.has_tag(umi_tag) and s.has_tag(CELL_BARCODE_TAG):
-                if debug:
-                    logger.info(f"Read {s.query_name} has UMI tag {umi_tag} and cell barcode tag {CELL_BARCODE_TAG}.")
-                umi_group_pos = s.reference_start
-                umi_groups[(s.get_tag(CELL_BARCODE_TAG), s.get_tag(umi_tag), s.is_reverse)].append(s)
-                umi_stats["reads_with_umi"] += 1
-            else:
-                if debug and umi_collapse:
-                    logger.info(f"Read {s.query_name} lacks the UMI or cell barcode tag; no UMI collapsing is applied.")
-                outfile.write(s)
+                logger.debug(f"Read {s.query_name} has UMI tag {umi_tag} and cell barcode tag {CELL_BARCODE_TAG}.")
+            umi_group_pos = s.reference_start
+            umi_groups[(s.get_tag(CELL_BARCODE_TAG), s.get_tag(umi_tag), s.is_reverse)].append(s)
+            umi_stats["reads_with_umi"] += 1
+        else:
+            if debug and umi_collapse:
+                logger.debug(f"Read {s.query_name} lacks the UMI or cell barcode tag; no UMI collapsing is applied.")
+            outfile.write(s)
+            stats["written"] += 1
 
     # Write the UMI groups of the last position
     flush_umi_groups()
+    stats["written"] += umi_stats["molecules_written"]
+    stats["umi_duplicate"] = umi_stats["reads_with_umi"] - umi_stats["molecules_written"]
     if umi_collapse:
         if umi_stats["reads_with_umi"] == 0:
             logger.warning(f"UMI collapsing was requested, but no reads on {chrom} carried both the {umi_tag} and {CELL_BARCODE_TAG} tags; nothing was collapsed.")
         else:
-            logger.info(f"UMI collapsing on {chrom}:{umi_stats['reads_with_umi']} reads with a UMI were collapsed into "
-                        f"{umi_stats['molecules_written']} molecules ({umi_stats['reads_with_umi'] - umi_stats['molecules_written']} duplicates removed).")
+            logger.info(f"UMI collapsing on {chrom}: {umi_stats['reads_with_umi']} reads with a UMI were collapsed into "
+                        f"{umi_stats['molecules_written']} molecules ({stats['umi_duplicate']} duplicates removed).")
 
     # close out the files
     infile.close()
     outfile.close()
+
+    # One message per chromosome, so the counts of chromosomes filtered in parallel do not interleave -- 2026-12-07
+    logger.info(
+        f"Read counts for sample {sample_id}, {chrom}: {stats['total']} read(s) in the input BAM; removed: "
+        f"{stats['unmapped']} unmapped, {stats['secondary']} secondary, {stats['qcfail']} QC-failed, "
+        f"{stats['duplicate']} flagged duplicate, {stats['mismatch']} with >= {max_mismatch} mismatches, "
+        f"{stats['short']} shorter than {min_read_length}, {stats['umi_duplicate']} UMI duplicates; "
+        f"written: {stats['written']}.")
 
     # Index the BAM file -- 2024-09-16
     # An unindexed BAM cannot be used by bcftools mpileup --regions, so stop here instead of continuing -- 2026-11-09
@@ -329,11 +374,13 @@ def BamFilter(myargs):
         logger.error(f"ERROR: Error running samtools index: {result.stderr}.")
         raise RuntimeError(f"samtools index failed for {out_bam}: {result.stderr.strip()}")
 
-    # Adding the chr prefix to the BAM file when the contig does not include this-- 2024-09-17
-    if cnt == 0:
-        # Add the chr prefix to the BAM file -- 2024-09-17
-        addChr(out_bam, samtools, verbose=myargs.get("verbose", False))
-    return(out_bam)
+    # Disabled -- 2026-12-07: the 'chr' prefix is now added to the header while writing (see above). Kept as comments while testing.
+    # # Adding the chr prefix to the BAM file when the contig does not include this-- 2024-09-17
+    # if cnt == 0:
+    #     # Add the chr prefix to the BAM file -- 2024-09-17
+    #     addChr(out_bam, samtools, verbose=myargs.get("verbose", False))
+    # Return the counts too, so preProcess can write them to a table -- 2026-12-07
+    return {"sample_id": sample_id, "chrom": chrom, "bam": out_bam, **stats}
 
 # Disabled -- 2026-12-07: unused. Kept as comments while testing.
 # # Function to get the tag and otherwise return an error message
