@@ -11,10 +11,10 @@ Subcommands and main arguments (see `MonopogenLite.py <subcommand> --help` for a
   preProcess (per sample):
     - `--bamFile`: Comma-separated file with sampleID and BAM path per line.
     - `--out`: Output directory for this sample (filtered BAMs per chromosome in OUT/Bam/).
-    - `--platform-library`: 10x, smartseq2 or celseq2; sets read group fields and whether --umi-collapse is allowed.
+    - `--platform-library`: 10x, smartseq2 or celseq2; sets read group fields and where --umi-collapse finds the UMI.
     - `--max-mismatch`: Reads with this many or more mismatches are removed (default 3).
     - `--min-read-length`: Minimum read length (default 30).
-    - `--umi-collapse`: Optional UMI collapsing (10x only; not recommended for germline calling).
+    - `--umi-collapse`: Collapse PCR duplicates by UMI (recommended for CEL-Seq2; not needed for 10x, whose duplicates are flagged).
   germline (per chromosome, all samples of a study together):
     - `--chromosome`: 1-22 or X.
     - `--region`: Region file; all regions of the chromosome are processed.
@@ -58,7 +58,7 @@ from germline import *
 
 # Version and license information
 VERSION_NAME = 'MonopogenLite'
-VERSION = '1.4.17'
+VERSION = '1.4.18'
 VERSION_DATE = '2026-12-07'
 COPYRIGHT = 'Copyright 1979-2026. Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science.'
 COPYRIGHT_TEXT = '''
@@ -920,11 +920,10 @@ def preProcess(args):
     logger.info("Performing data preprocess before variant calling with the following arguments.")
     print_parameters_given(args)
 
-    # UMI collapsing needs a UMI tag and a cell barcode tag in the BAM; SmartSeq2 has no UMIs and
-    # CEL-Seq2 pipelines keep the UMI in the read name, so stop before doing any work -- 2026-11-09
-    if args.umi_collapse and args.platform_library != "10x":
-        fail(f"--umi-collapse is only supported with --platform-library 10x (got '{args.platform_library}'). "
-              f"SmartSeq2 has no UMIs and CEL-Seq2 stores the UMI in the read name, not in a BAM tag.")
+    # UMI collapsing needs UMIs: SmartSeq2 has none, so stop before doing any work -- 2026-11-09
+    # CEL-Seq2 is allowed since 2026-12-07: the cell barcode and UMI are read from the read name -- 2026-12-07
+    if args.umi_collapse and args.platform_library == "smartseq2":
+        fail("--umi-collapse cannot be used with --platform-library smartseq2: SmartSeq2 has no UMIs.")
 
     if not os.path.isfile(args.bamFile):
         fail(f"The list of bam file(s) '{args.bamFile}' cannot be found!")
@@ -978,11 +977,21 @@ def preProcess(args):
     sample = [record[0] for record in samples]  # sample IDs, used by the disabled BAM list code below
 
     # Handle UMI collapse and UMI tag -- 2024-09-18
+    # 10x: the UMI is in a BAM tag ('UB' by default) and the cell barcode in the CB tag.
+    # CEL-Seq2: both are in the read name ('...BC-<barcode>_UMI-<umi>...') -- 2026-12-07
     if args.umi_collapse:
         umi_collapse = True
-        umi_tag = args.umi_collapse if isinstance(args.umi_collapse, str) else "UB"
+        if args.platform_library == "celseq2":
+            umi_source = "read_name"
+            umi_tag = None
+            if isinstance(args.umi_collapse, str):
+                logger.warning(f"--umi-collapse {args.umi_collapse}: the tag is ignored for CEL-Seq2, where the UMI is read from the read name.")
+        else:
+            umi_source = "tag"
+            umi_tag = args.umi_collapse if isinstance(args.umi_collapse, str) else "UB"
     else:
         umi_collapse = False
+        umi_source = None
         umi_tag = None
 
     para_lst = []
@@ -1012,7 +1021,8 @@ def preProcess(args):
                 debug=args.debug,
                 min_read_length=args.min_read_length,
                 umi_collapse=umi_collapse,  # Pass umi_collapse flag
-                umi_tag=umi_tag  # Pass umi_tag if provided
+                umi_tag=umi_tag,  # Pass umi_tag if provided
+                umi_source=umi_source,  # 'tag' (10x) or 'read_name' (CEL-Seq2) -- 2026-12-07
             )
             para_lst.append(para_single)
 
@@ -1048,7 +1058,8 @@ def preProcess(args):
                 debug=args.debug,
                 min_read_length=args.min_read_length,
                 umi_collapse=umi_collapse,  # Pass umi_collapse flag
-                umi_tag=umi_tag  # Pass umi_tag if provided
+                umi_tag=umi_tag,  # Pass umi_tag if provided
+                umi_source=umi_source,  # 'tag' (10x) or 'read_name' (CEL-Seq2) -- 2026-12-07
             )
             para_lst.append(para_single)
 
@@ -1170,21 +1181,23 @@ python MonopogenLite.py germline --help\n\n
                                         "Use 'smartseq2' for SmartSeq2/STARsolo full-length RNA-seq. "
                                         "Use 'celseq2' for CEL-Seq2 (e.g. bowtie2-based pipelines). "
                                         "It does not change the read filtering: it sets the read group fields of the filtered BAMs "
-                                        "(10x adds LB, PU and PL=ILLUMINA) and determines whether --umi-collapse is allowed (10x only)."
+                                        "(10x adds LB, PU and PL=ILLUMINA) and where --umi-collapse finds the UMI (10x: BAM tag; "
+                                        "celseq2: read name; smartseq2: not allowed)."
                                     ))
     parser_preProcess.add_argument('--min-read-length', required=False, type=int, default=30,
                                     help="The minimum read length for variant calling. Default is 30.")
     parser_preProcess.add_argument('-u', '--umi-collapse', required=False, nargs='?', const=True, default=None,
                                     help=(
-                                        "Collapse PCR duplicates by UMI. Not recommended for germline variant calling: "
-                                        "duplicate reads add depth, and base and mapping quality filters in bcftools handle PCR errors. "
-                                        "Only allowed with --platform-library 10x, for 10x RNA-seq (CellRanger). "
-                                        "Omit this flag for: 10x ATAC-seq (no UMIs), SmartSeq2 (no UMIs), and CEL-Seq2 "
-                                        "(UMI is encoded in the read name as 'BC-<barcode>_UMI-<umi>', not a BAM tag). "
-                                        "Reads are treated as duplicates when they share the cell barcode (CB tag), UMI, "
-                                        "start position and strand; the read with the highest mapping quality is kept. "
-                                        "Reads without a UMI or cell barcode tag are kept as they are. "
-                                        "Optionally give the BAM tag that holds the corrected UMI; the default is 'UB'."
+                                        "Collapse PCR duplicates by UMI: reads that share the cell barcode, UMI, start position and "
+                                        "strand come from one molecule, and only the read with the highest mapping quality is kept. "
+                                        "PCR duplicates are not independent evidence (a PCR error is copied into every duplicate), so they "
+                                        "should not count for genotype calling. Recommended for CEL-Seq2 (--platform-library celseq2), "
+                                        "whose BAMs do not flag duplicates: the cell barcode and UMI are read from the read name "
+                                        "('BC-<barcode>_UMI-<umi>'). Not needed for 10x CellRanger BAMs: CellRanger already flags "
+                                        "duplicates, and preProcess removes flagged duplicates; for 10x the UMI is read from a BAM tag "
+                                        "(optionally give the tag; the default is 'UB') and the cell barcode from the CB tag. Not possible "
+                                        "for SmartSeq2 (no UMIs; refused) and 10x ATAC-seq (no UMIs; CellRanger ATAC flags duplicates by "
+                                        "position). Reads without a UMI are kept as they are."
                                     ))
     parser_preProcess.add_argument('-v', '--verbose', action='store_true',
                                     help="Increase output verbosity.")

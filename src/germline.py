@@ -9,6 +9,7 @@ The main interface of germline-module.
 import sys # system-specific parameters and functions
 import os # operating system dependent functionality
 import logging # logging module
+import re # regular expressions; reads the CEL-Seq2 barcode and UMI from read names
 import subprocess # run shell commands
 from collections import defaultdict
 
@@ -17,6 +18,9 @@ import pysam # handle BAM files
 
 # BAM tag holding the corrected cell barcode (10x Genomics CellRanger); used to keep UMI collapsing within cells.
 CELL_BARCODE_TAG = "CB"
+
+# CEL-Seq2 pipelines write the cell barcode and UMI in the read name, e.g. '...BC-ACGTAC_UMI-GGTCAA...' -- 2026-12-07
+CELSEQ2_READ_NAME = re.compile(r"BC-([A-Za-z0-9]+)_UMI-([A-Za-z0-9]+)")
 
 # Shared logger -- 2026-11-09
 # MonopogenLite.py uses the same logger name and attaches the console and --logfile handlers to it, so
@@ -210,8 +214,12 @@ def BamFilter(myargs):
     # Get whether UMI collapsing is enabled; MonopogenLite.py passes the UMI tag ('UB' by default) when it is.
     umi_collapse = myargs.get("umi_collapse", False)
     umi_tag = myargs.get("umi_tag")
+    umi_source = myargs.get("umi_source", "tag")  # 'tag' (10x) or 'read_name' (CEL-Seq2) -- 2026-12-07
     if umi_collapse:
-        logger.info(f"UMI collapsing is enabled. Using tag {umi_tag} for UMIs and tag {CELL_BARCODE_TAG} for cell barcodes.")
+        if umi_source == "read_name":
+            logger.info("UMI collapsing is enabled. Reading the cell barcode and UMI from the read name (BC-<barcode>_UMI-<umi>).")
+        else:
+            logger.info(f"UMI collapsing is enabled. Using tag {umi_tag} for UMIs and tag {CELL_BARCODE_TAG} for cell barcodes.")
 
     # os.makedirs instead of os.system("mkdir -p ..."): no shell, so the path cannot break the command -- 2026-12-07
     os.makedirs(os.path.join(out, "Bam"), exist_ok=True)
@@ -331,11 +339,20 @@ def BamFilter(myargs):
         # Write out finished UMI groups before any read at a later position, so the output stays sorted.
         if umi_groups and s.reference_start != umi_group_pos:
             flush_umi_groups()
-        if umi_collapse and umi_tag and s.has_tag(umi_tag) and s.has_tag(CELL_BARCODE_TAG):
+        # The molecule a read comes from: cell barcode, UMI and strand (the start position is the group) -- 2026-12-07
+        umi_key = None
+        if umi_collapse:
+            if umi_source == "read_name":
+                match = CELSEQ2_READ_NAME.search(s.query_name)
+                if match:
+                    umi_key = (match.group(1), match.group(2), s.is_reverse)
+            elif umi_tag and s.has_tag(umi_tag) and s.has_tag(CELL_BARCODE_TAG):
+                umi_key = (s.get_tag(CELL_BARCODE_TAG), s.get_tag(umi_tag), s.is_reverse)
+        if umi_key is not None:
             if debug:
-                logger.debug(f"Read {s.query_name} has UMI tag {umi_tag} and cell barcode tag {CELL_BARCODE_TAG}.")
+                logger.debug(f"Read {s.query_name} belongs to molecule {umi_key}.")
             umi_group_pos = s.reference_start
-            umi_groups[(s.get_tag(CELL_BARCODE_TAG), s.get_tag(umi_tag), s.is_reverse)].append(s)
+            umi_groups[umi_key].append(s)
             umi_stats["reads_with_umi"] += 1
         else:
             if debug and umi_collapse:
@@ -349,7 +366,13 @@ def BamFilter(myargs):
     stats["umi_duplicate"] = umi_stats["reads_with_umi"] - umi_stats["molecules_written"]
     if umi_collapse:
         if umi_stats["reads_with_umi"] == 0:
-            logger.warning(f"UMI collapsing was requested, but no reads on {chrom} carried both the {umi_tag} and {CELL_BARCODE_TAG} tags; nothing was collapsed.")
+            where = ("a read name with BC-<barcode>_UMI-<umi>" if umi_source == "read_name"
+                     else f"both the {umi_tag} and {CELL_BARCODE_TAG} tags")
+            # Warn only when there were reads to collapse; a chromosome without reads is not a problem -- 2026-12-07
+            if stats["written"] == 0:
+                logger.info(f"UMI collapsing on {chrom}: no reads left to collapse.")
+            else:
+                logger.warning(f"UMI collapsing was requested, but no reads on {chrom} had {where}; nothing was collapsed.")
         else:
             logger.info(f"UMI collapsing on {chrom}: {umi_stats['reads_with_umi']} reads with a UMI were collapsed into "
                         f"{umi_stats['molecules_written']} molecules ({stats['umi_duplicate']} duplicates removed).")

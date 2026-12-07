@@ -2,6 +2,14 @@
 
 All notable changes to `MonopogenLite` will be documented in this file.
 
+## 🛠️ v1.4.18 -- 2026-12-07
+### Duplicate reads per platform
+- ✨ `preProcess --umi-collapse` now works for CEL-Seq2 (`--platform-library celseq2`): the cell barcode and UMI are read from the read name (`BC-<barcode>_UMI-<umi>`). CEL-Seq2 BAMs do not flag duplicates, so without it their PCR duplicates were used for calling; this is the case for Athero-Express (`Athero_express_umcu`, the only CEL-Seq2 study in MetaPlaq). Tested on a test BAM: 7 reads from 3 molecules (plus one read without UMI) became 4 reads, each molecule keeping its read with the highest mapping quality.
+- 📝 The documentation said duplicate reads are kept because "they add depth". That was wrong: `bcftools mpileup` never used flagged duplicates, and duplicates are not independent evidence (a PCR error is copied into every duplicate). The `--umi-collapse` and `--platform-library` help and the README now describe the handling per platform: 10x RNA and ATAC: duplicates flagged by CellRanger are removed (since v1.4.17), `--umi-collapse` is not needed; CEL-Seq2: `--umi-collapse` is recommended; SmartSeq2: no UMIs, all reads are kept, `--umi-collapse` is refused.
+- 🧾 The "nothing was collapsed" warning now only appears for a chromosome that had reads but none with a UMI, not for chromosomes without reads.
+- 🧾 With `--platform-library celseq2`, a tag given to `--umi-collapse` is ignored with a warning.
+
+
 ## 🛠️ v1.4.17 -- 2026-12-07
 ### BAM filtering in one pass (same calls, smaller BAMs, faster)
 - ⚡ `germline.py` `BamFilter()`: Secondary, QC-failed and duplicate-flagged reads are now removed, as unmapped reads already were. `bcftools mpileup` ignores these reads by default (`--skip-any-set UNMAP,SECONDARY,QCFAIL,DUP`), so the calls do not change, but the filtered BAMs are smaller and `mpileup` reads less. Supplementary reads are kept, as `mpileup` uses them. CellRanger (RNA and ATAC) flags duplicates; STARsolo SmartSeq2 and CEL-Seq2 BAMs usually do not, so for those little changes. Tested on a test BAM with reads of every flag: identical calls before and after, filtered BAM 35% smaller.

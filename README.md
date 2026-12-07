@@ -26,7 +26,7 @@ It has a few improvements:
 * ✅ Germline calling per chromosome with all samples of a study together; the per-chromosome BAM lists are built automatically from the `preProcess` output.
 * ✅ Run germline calling step by step (`--step varScan`, `varProb`, `varPhasing`, or `all`); failed `bcftools` or `BEAGLE` steps are reported as errors.
 * ✅ Handles STAR-based BAMs (`nM` tag), unmapped mates (e.g. 10x ATAC), and BAMs with `1` or `chr1` contig names.
-* ✅ Optional UMI collapsing per cell (`--umi-collapse`, 10x RNA only; not recommended for germline calling).
+* ✅ Duplicate reads are not used: duplicates flagged by the aligner (CellRanger) are removed, and `--umi-collapse` collapses reads by cell barcode and UMI (from a BAM tag for 10x, from the read name for CEL-Seq2).
 * ✅ Added script to prepare outputs for TOPMed imputation.
 * ✅ Code improved to only calls bi-allelic SNVs; no structural, INDELs or multi-allelic variants are called.
 * ✅ Added handling of chromosome X - Phased haploid male samples in the phased imputation panel are now converted from "0" or "1" to "0|0" or "1|1", respectively.
@@ -143,14 +143,20 @@ sampleA,/path/to/sampleA/outs/possorted_genome_bam.bam
 
 For chromosomes 1–22 and X, `preProcess` writes `OUT/Bam/<sampleID>_chrN.filter.bam` (indexed). Reads are removed when they are unmapped, secondary, QC-failed or flagged as duplicate (the reads `bcftools mpileup` ignores anyway), have `--max-mismatch` or more mismatches (`NM` tag, or `nM` for STAR-based BAMs; the default of 3 keeps reads with at most 2 mismatches, as in the original `Monopogen`), or are shorter than `--min-read-length` (default 30). The number of reads removed for each reason and the number written are logged and saved per chromosome in `OUT/Bam/<sampleID>.filter_stats.tsv`. If the input BAM names its contigs without `chr` (`1` instead of `chr1`), the prefix is added in the filtered BAM.
 
-| Data | Aligner | `--platform-library` | UMI | `--umi-collapse` |
-| --- | --- | --- | --- | --- |
-| 10x RNA-seq | CellRanger | `10x` | `UB` tag | allowed, not recommended |
-| 10x ATAC-seq | CellRanger ATAC | `10x` | none | omit |
-| SmartSeq2 | STARsolo | `smartseq2` | none | refused |
-| CEL-Seq2 | e.g. bowtie2 | `celseq2` | in the read name | refused |
+#### Duplicate reads
 
-`--platform-library` does not change the filtering; it sets the read group fields of the filtered BAMs and whether `--umi-collapse` is allowed.
+PCR duplicates (copies of one molecule) are not independent evidence: a PCR or sequencing error is copied into every duplicate, and counting them makes a genotype look more certain than it is. `MonopogenLite` therefore does not use them. How duplicates are recognised depends on the platform:
+
+| Data | Aligner | `--platform-library` | UMI | Duplicates | `--umi-collapse` |
+| --- | --- | --- | --- | --- | --- |
+| 10x RNA-seq | CellRanger | `10x` | `UB` tag | flagged by CellRanger (same cell barcode and UMI); removed by `preProcess` | not needed |
+| 10x ATAC-seq | CellRanger ATAC | `10x` | none | flagged by CellRanger ATAC (same position); removed by `preProcess` | not possible (no UMIs) |
+| CEL-Seq2 | e.g. bowtie2 | `celseq2` | in the read name (`BC-<barcode>_UMI-<umi>`) | not flagged | **recommended** |
+| SmartSeq2 | STARsolo | `smartseq2` | none | cannot be told apart from real reads; all reads are kept, as is usual for full-length data | refused |
+
+With `--umi-collapse`, reads that share the cell barcode, UMI, start position and strand are collapsed into one: the read with the highest mapping quality is kept. For 10x the UMI is read from a BAM tag (`UB`, or give another tag, e.g. `--umi-collapse UR`) and the cell barcode from the `CB` tag; for CEL-Seq2 both are read from the read name. Reads without a UMI are kept as they are. The number of UMI duplicates removed is in the read count table.
+
+`--platform-library` does not change the other filters; it sets the read group fields of the filtered BAMs and where `--umi-collapse` finds the UMI.
 
 ### 2. `germline` (per chromosome, all samples of a study)
 
@@ -215,7 +221,7 @@ Dr. Sander W. van der Laan has received Roche funding for unrelated work.
 
 #### 📦 Changes log
     
-    _Version:_      v1.4.17</br>
+    _Version:_      v1.4.18</br>
     _Last update:_  2026-12-07</br>
     _Changes:_      see CHANGELOG.md</br>
     _Written by:_   Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com.</br>
