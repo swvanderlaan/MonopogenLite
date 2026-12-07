@@ -121,7 +121,7 @@ else
 fi
 
 # --- Check necessary tools ---
-for tool in samtools bcftools vcftools bgzip java; do
+for tool in samtools bcftools bgzip java; do
     if ! command -v "$tool" &> /dev/null; then
         echo "Error: $tool is not installed or not in PATH." >&2
         exit 1

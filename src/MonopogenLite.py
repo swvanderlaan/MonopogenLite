@@ -42,6 +42,7 @@ import sys # system-specific parameters and functions
 import os # operating system dependent functionality
 import logging # logging module
 import shlex # quote the command line for the job script header
+import shutil # shutil.which() looks programs up on PATH
 from datetime import datetime
 import subprocess # run shell commands
 from multiprocessing import Pool
@@ -56,7 +57,7 @@ from germline import *
 
 # Version and license information
 VERSION_NAME = 'MonopogenLite'
-VERSION = '1.4.14'
+VERSION = '1.4.15'
 VERSION_DATE = '2026-12-07'
 COPYRIGHT = 'Copyright 1979-2026. Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science.'
 COPYRIGHT_TEXT = '''
@@ -190,29 +191,84 @@ def run_job(job):
 #         logger.error("Failed! See instructions above.")
 #         sys.exit(1)
 
-# Utility function to log tool versions -- 2024-06-05
-def log_tool_versions(logger, args):
-    """
-    Log the versions of essential tools used in the pipeline.
-    Args:
-        logger (logging.Logger): Logger instance to log the tool versions.
-        args (argparse.Namespace): Parsed command-line arguments; app_path locates beagle.jar.
-    """
+# Tools needed per subcommand -- 2026-12-07
+# preProcess filters BAMs with pysam and indexes them with samtools; germline calls variants with bcftools
+# and phases them with Beagle (java + beagle.jar). vcftools and bgzip were checked before, but are never used.
+REQUIRED_TOOLS = {
+    "preProcess": ["samtools"],
+    "germline": ["bcftools", "java"],
+}
 
-    # args is passed in; there is no global 'args', so the Beagle version was never logged before -- 2026-11-09
-    app_path = getattr(args, "app_path", None)
-    tools = {
-        "bcftools": ["bcftools", "--version"],
-    }
-    if app_path:
-        tools["beagle"] = ["java", "-jar", str(Path(app_path) / "beagle.jar")]
-    for name, cmd in tools.items():
-        try:
-            result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            version_info = result.stdout.strip().split('\n')[0] or result.stderr.strip().split('\n')[0]
-            logger.info(f"{name} version: {version_info}")
-        except Exception as e:
-            logger.warning(f"Failed to retrieve version for {name}: {e}")
+def tool_version(cmd):
+    """Return the first line of a tool's version output (java and Beagle write it to stderr), or '' if there is none."""
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"unknown ({e})"
+    output = (result.stdout.strip() or result.stderr.strip()).split("\n")
+    return output[0] if output else ""
+
+def find_tools(args):
+    """
+    Find the tools the subcommand needs on PATH (and beagle.jar in --app-path for germline), set the global tool
+    paths used to build the commands, and log their locations and versions. Stops with one error message listing
+    everything that is missing. Replaces the separate checks in main() (which printed an error for a missing tool
+    and carried on, so the run crashed later) and check_dependencies() in germline.py -- 2026-12-07
+    Args:
+        args (argparse.Namespace): Parsed command-line arguments.
+    """
+    global samtools, bcftools, java, beagle
+    samtools = bcftools = java = beagle = None
+    logger.info("Checking the existence of the necessary tools.")
+    found, missing = {}, []
+    for tool in REQUIRED_TOOLS[args.subcommand]:
+        location = shutil.which(tool)
+        if location is None:
+            missing.append(f"[{tool}] is not on PATH")
+        else:
+            found[tool] = os.path.abspath(location)
+    if args.subcommand == "germline":
+        jar = Path(args.app_path).resolve() / "beagle.jar"
+        if jar.is_file():
+            found["beagle"] = str(jar)
+        else:
+            missing.append(f"[beagle.jar] is not in --app-path [{args.app_path}]")
+    if missing:
+        fail("Missing tool(s): " + "; ".join(missing) + ". Is the 'monopogen' environment activated?")
+
+    samtools = found.get("samtools")
+    bcftools = found.get("bcftools")
+    java = found.get("java")
+    beagle = found.get("beagle")
+    version_cmds = {"samtools": [samtools, "--version"], "bcftools": [bcftools, "--version"],
+                    "java": [java, "-version"], "beagle": [java, "-jar", beagle] if beagle else None}
+    for tool, location in found.items():
+        logger.info(f"  - {tool}: {location} ({tool_version(version_cmds[tool])})")
+
+# Disabled -- 2026-12-07: replaced by find_tools(), which logs every tool's location and version. Kept as comments while testing.
+# # Utility function to log tool versions -- 2024-06-05
+# def log_tool_versions(logger, args):
+#     """
+#     Log the versions of essential tools used in the pipeline.
+#     Args:
+#         logger (logging.Logger): Logger instance to log the tool versions.
+#         args (argparse.Namespace): Parsed command-line arguments; app_path locates beagle.jar.
+#     """
+#
+#     # args is passed in; there is no global 'args', so the Beagle version was never logged before -- 2026-11-09
+#     app_path = getattr(args, "app_path", None)
+#     tools = {
+#         "bcftools": ["bcftools", "--version"],
+#     }
+#     if app_path:
+#         tools["beagle"] = ["java", "-jar", str(Path(app_path) / "beagle.jar")]
+#     for name, cmd in tools.items():
+#         try:
+#             result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+#             version_info = result.stdout.strip().split('\n')[0] or result.stderr.strip().split('\n')[0]
+#             logger.info(f"{name} version: {version_info}")
+#         except Exception as e:
+#             logger.warning(f"Failed to retrieve version for {name}: {e}")
 
 # Disabled -- 2026-11-09: unused (per-sample jobs were replaced by per-chromosome jobs) and broken: it called generate_bcftools_command() and generate_beagle_cmd_gt() with the wrong arguments. Kept as comments while testing.
 # # Function to build sample commands for variant calling and phasing
@@ -485,10 +541,7 @@ def germline(args):
         logger.debug(f"Germline before validate_user_setting()")
     validate_user_setting_germline(args)
 
-    logger.info("Checking dependencies.")
-    if args.debug:
-        logger.debug(f"Germline before check_dependencies()")
-    check_dependencies(args)
+    # Tools (and beagle.jar) were checked in main() by find_tools() -- 2026-12-07
 
     # Create necessary directories -- 2024-09-17
     if not args.out:
@@ -1013,8 +1066,9 @@ python MonopogenLite.py germline --help\n\n
                                     help="The comma-separated list of bam-files for the study sample. The first column should have the sampleID, and the second column the location of the corresponding bam-file. The bam-files should be sorted and indexed (file.bam.bai or file.bai). If there are multiple samples, each row with each sample. The sampleID is used as the sample name in the VCF. Required.")
     parser_preProcess.add_argument('-o', '--out', required=True,
                                     help="The output directory. The output will be saved in the output directory. Required.")
-    parser_preProcess.add_argument('-a', '--app-path', required=True,
-                                    help="The app library paths used in the tool. The app library paths should include (a symlink to) beagle. Also see wiki for installation instructions of relevant tools (samtools, bcftools, bgzip, and java). Required.")
+    # Not needed for preProcess (it does not run Beagle); still accepted so existing scripts keep working -- 2026-12-07
+    parser_preProcess.add_argument('-a', '--app-path', required=False, default=None,
+                                    help="Not used by preProcess (only germline runs Beagle); accepted for compatibility with existing scripts.")
     parser_preProcess.add_argument('-m', '--max-mismatch', required=False, type=int, default=3,
                                     help=(
                                         "Mismatch threshold for reads used in variant calling: reads with this many or more "
@@ -1119,75 +1173,8 @@ python MonopogenLite.py germline --help\n\n
     logger.info(f"Command: {shlex.join(sys.argv)}")
     logger.info(f"Log file: {logfile_path}")
 
-    # Log tool versions if verbose
-    if getattr(args, "verbose", False):
-        log_tool_versions(logger, args)
-
-    # set paths for tools
-    global samtools, bcftools, vcftools, bgzip, java, beagle
-
-    # Execute the shell command to find the location of samtools, bcftools, vcftools, bgzip, and java
-    logger.info("Checking the existence of the necessary tools.")
-    # samtools
-    try:
-        location_samtools = subprocess.check_output(['which', 'samtools']).strip().decode('utf-8')
-        # If you're on Windows, you may need to use where command instead of which.
-        # location = subprocess.check_output(['where', 'samtools']).strip().decode('utf-8')
-        samtools = os.path.abspath(location_samtools)
-        if args.verbose:
-            logger.info(f"samtools location: {samtools}")
-        if args.debug:
-            logger.debug(f"samtools version: {subprocess.check_output([samtools, '--version']).strip().decode('utf-8')}")
-    except subprocess.CalledProcessError:
-        logger.error("[samtools] not found.")
-    # bcftools
-    try:
-        location_bcftools = subprocess.check_output(['which', 'bcftools']).strip().decode('utf-8')
-        bcftools = os.path.abspath(location_bcftools)
-        if args.verbose:
-            logger.info(f"bcftools location: {bcftools}")
-        if args.debug:
-            logger.debug(f"bcftools version: {subprocess.check_output([bcftools, '--version']).strip().decode('utf-8')}")
-    except subprocess.CalledProcessError:
-        logger.error("[bcftools] not found.")
-    # vcftools
-    try:
-        location_vcftools = subprocess.check_output(['which', 'vcftools']).strip().decode('utf-8')
-        vcftools = os.path.abspath(location_vcftools)
-        if args.verbose:
-            logger.info(f"vcftools location: {vcftools}")
-        if args.debug:
-            logger.debug(f"vcftools version: {subprocess.check_output([vcftools, '--version']).strip().decode('utf-8')}")
-    except subprocess.CalledProcessError:
-        logger.error("[vcftools] not found.")
-    # bgzip
-    try:
-        location_bgzip = subprocess.check_output(['which', 'bgzip']).strip().decode('utf-8')
-        bgzip = os.path.abspath(location_bgzip)
-        if args.verbose:
-            logger.info(f"bgzip location: {bgzip}")
-        if args.debug:
-            logger.debug(f"bgzip version: {subprocess.check_output([bgzip, '--version']).strip().decode('utf-8')}")
-    except subprocess.CalledProcessError:
-        logger.error("[bgzip] not found.")
-    # java
-    try:
-        location_java = subprocess.check_output(['which', 'java']).strip().decode('utf-8')
-        java = os.path.abspath(location_java)
-        if args.verbose:
-            logger.info(f"java location: {java}")
-        if args.debug:
-            logger.debug(f"java version: {subprocess.check_output([java, '-version']).strip().decode('utf-8')}")
-    except subprocess.CalledProcessError:
-        logger.error("[java] not found.")
-
-    # beagle
-    location_beagle = str(Path(args.app_path).resolve() / "beagle.jar")
-    beagle = str(Path(location_beagle).resolve())
-    if args.verbose:
-        logger.info(f"beagle location: {location_beagle}")
-    if not Path(beagle).is_file():
-        fail(f"Beagle jar not found at expected path: {beagle}")
+    # Find the tools this subcommand needs; stop with one message listing everything that is missing -- 2026-12-07
+    find_tools(args)
 
     # Execute the corresponding function for the subcommand
     # An unexpected error is logged with its traceback (also in the log file) and ends the run with exit code 1 -- 2026-12-07

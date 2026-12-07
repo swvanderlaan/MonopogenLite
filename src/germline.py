@@ -9,7 +9,6 @@ The main interface of germline-module.
 import sys # system-specific parameters and functions
 import os # operating system dependent functionality
 import logging # logging module
-import shutil # high-level file operations; shutil.which() looks programs up on PATH
 import subprocess # run shell commands
 from collections import defaultdict
 
@@ -111,28 +110,30 @@ def validate_user_setting_germline(args):
     if getattr(args, "debug", False):
         logger.debug(f"Germline after validate_user_setting_germline()")
 
-# Function to check the dependencies
-def check_dependencies(args):
-    # these programs are installed via conda/mamba
-    programs_to_check = ("vcftools", "bgzip",  "bcftools", "samtools", "java")
-
-    for prog in programs_to_check:
-        # Look the program up on PATH; a missing program gives a clear error instead of a traceback -- 2026-11-09
-        location_prog = shutil.which(prog)
-        if args.debug:
-            logger.debug(f"{prog} = {location_prog}")
-        if location_prog is None:
-            fail(f"Program [{prog}] cannot be found! Is the 'monopogen' environment activated?")
-    # these programs are downloaded via the Monopogen github repository
-    jars_to_check = ("beagle.jar", ) # keeping the comma to make it a tuple
-    for jar in jars_to_check:
-        jar_path = os.path.join(args.app_path, jar)
-        if args.debug:
-            logger.debug(f"Checking JAR file at {jar_path}")
-        if not os.path.isfile(jar_path):
-            fail(f"Java jar file [{jar}] cannot be found at path [{jar_path}]!")
-    if args.debug:
-        logger.debug(f"Germline after check_dependencies()")
+# Disabled -- 2026-12-07: replaced by find_tools() in MonopogenLite.py, which checks only the tools the
+# subcommand needs (vcftools and bgzip were checked, but are never used). Kept as comments while testing.
+# # Function to check the dependencies
+# def check_dependencies(args):
+#     # these programs are installed via conda/mamba
+#     programs_to_check = ("vcftools", "bgzip",  "bcftools", "samtools", "java")
+#
+#     for prog in programs_to_check:
+#         # Look the program up on PATH; a missing program gives a clear error instead of a traceback -- 2026-11-09
+#         location_prog = shutil.which(prog)
+#         if args.debug:
+#             logger.debug(f"{prog} = {location_prog}")
+#         if location_prog is None:
+#             fail(f"Program [{prog}] cannot be found! Is the 'monopogen' environment activated?")
+#     # these programs are downloaded via the Monopogen github repository
+#     jars_to_check = ("beagle.jar", ) # keeping the comma to make it a tuple
+#     for jar in jars_to_check:
+#         jar_path = os.path.join(args.app_path, jar)
+#         if args.debug:
+#             logger.debug(f"Checking JAR file at {jar_path}")
+#         if not os.path.isfile(jar_path):
+#             fail(f"Java jar file [{jar}] cannot be found at path [{jar_path}]!")
+#     if args.debug:
+#         logger.debug(f"Germline after check_dependencies()")
 
 # Function to add the chr prefix to the bam file
 def addChr(in_bam, samtools, verbose=False):

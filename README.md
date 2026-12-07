@@ -4,7 +4,7 @@
 
 **MonopogenLite** _Germline SNV calling and phasing from single-cell sequencing data (for macOS Sequoia and Linux Rocky8)._
 
-This is a fork of the original [`Monopogen`](https://github.com/KChen-lab/Monopogen) which works with python (3.9+), and `samtools` and `bcftools` (v1.21), `vcftools` (v0.1.16), and `tabix` (`htslib`, v1.21), as well as in the context of `Rocky8` (Linux) and macOS Sequoia with [`brew`](https://brew.sh). 
+This is a fork of the original [`Monopogen`](https://github.com/KChen-lab/Monopogen) which works with python (3.9+), and `samtools` and `bcftools` (v1.21), and `tabix` (`htslib`, v1.21), as well as in the context of `Rocky8` (Linux) and macOS Sequoia with [`brew`](https://brew.sh). 
 
 `MonopogenLite` was forked from `Monopogen` and edited as such to accommodate the work in [**MetaPlaq**](https://chanzuckerberg.com/science/programs-resources/cell-science/data-insights/metaplaq-integrative-single-cell-meta-analysis-for-atherosclerosis/). In **MetaPlaq** we meta-analyzed 140+ samples with single-cell RNA and ATAC sequencing data which have varying degrees of sequencing quality and depth. Many of these datasets are of limited use for reliable _de novo_ genotype calling. The main focus is on genetic ancestry inference and _cis_-acting expression quantitative trait loci (eQTL). 
 
@@ -13,7 +13,7 @@ This is a fork of the original [`Monopogen`](https://github.com/KChen-lab/Monopo
 It has a few improvements:
 
 * ✅ Works cross-platform on macOS Sequoia and Linux Rocky8.
-* ✅ Works with the newest versions of `bcftools`, `samtools`, `vcftools`, `tabix`, and `htslib`.
+* ✅ Works with the newest versions of `bcftools`, `samtools`, `tabix`, and `htslib`.
 * ✅ Works with the version 4.1 of `BEAGLE` which still includes the `gl` option.
 * ✅ Works with `python 3.9+`.
 * ✅ Reproducible workflow to include a genome reference through [`refgenie`](http://refgenie.databio.org/en/latest/).
@@ -43,7 +43,7 @@ That said, `MonopogenLite` is just a light-weight version of `Monopogen`, origin
 
 ## 📦 Installation
 
-`MonopogenLite` runs in one conda environment, `monopogen`, defined in [`environment.yml`](environment.yml). It holds the core tools (`python` 3.9, `pysam`, `samtools`, `bcftools`, `htslib`, `vcftools`, `openjdk`), the extras for the utility scripts (`matplotlib`, `cmcrameri`, `refgenie`) and `snakemake` 7.32 for the **MetaPlaq** workflows. `BEAGLE` 4.1 is included in the repository as `apps/beagle.jar`.
+`MonopogenLite` runs in one conda environment, `monopogen`, defined in [`environment.yml`](environment.yml). It holds the core tools (`python` 3.9, `pysam`, `samtools`, `bcftools`, `htslib`, `openjdk`), the extras for the utility scripts (`matplotlib`, `cmcrameri`, `refgenie`) and `snakemake` 7.32 for the **MetaPlaq** workflows. `BEAGLE` 4.1 is included in the repository as `apps/beagle.jar`.
 
 ### 1. Get the code
 
@@ -130,7 +130,6 @@ Python packages in your personal `~/.local` folder are visible in every environm
 python src/MonopogenLite.py preProcess \
     --bamFile sampleA.bam.lst \
     --out study/monopogen_sampleA \
-    --app-path apps \
     --platform-library 10x \
     --max-mismatch 3 \
     --nthreads 8
@@ -213,7 +212,7 @@ Dr. Sander W. van der Laan has received Roche funding for unrelated work.
 
 #### 📦 Changes log
     
-    _Version:_      v1.4.14</br>
+    _Version:_      v1.4.15</br>
     _Last update:_  2026-12-07</br>
     _Changes:_      see CHANGELOG.md</br>
     _Written by:_   Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com.</br>

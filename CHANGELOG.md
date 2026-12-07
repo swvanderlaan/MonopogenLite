@@ -2,6 +2,16 @@
 
 All notable changes to `MonopogenLite` will be documented in this file.
 
+## 🛠️ v1.4.15 -- 2026-12-07
+### Tool checks
+- 🐛 `MonopogenLite.py`: One check, `find_tools()`, finds the tools a subcommand needs and stops with one error listing everything that is missing, e.g. `Missing tool(s): [bcftools] is not on PATH; [beagle.jar] is not in --app-path [apps]`. Previously `main()` printed "not found" for a missing tool and carried on, so the run crashed later with a `NameError`.
+- 🧾 Only the tools that are used are checked: `preProcess` needs `samtools`; `germline` needs `bcftools`, `java` and `beagle.jar`. The location and version of each are logged (also the Beagle version, e.g. `beagle.27Jan18.7e1.jar (version 4.1)`).
+- 🧹 `germline.py` `check_dependencies()` and `MonopogenLite.py` `log_tool_versions()` are disabled (replaced by `find_tools()`; kept as comments while testing). Tools and `beagle.jar` are no longer checked twice.
+- 🔧 `preProcess --app-path` is no longer required: `preProcess` does not run Beagle. It is still accepted, so existing scripts keep working. The README example no longer passes it.
+### vcftools removed
+- 🗑️ `vcftools` was required everywhere but never used. It is removed from the tool checks, from `environment.yml`, from the README, and from the tool checks in `src/runGermline.sh`, `src/runPreprocess.sh` and `src/cellsnp_vcf_merger_submit.sh`. Existing environments that still have it keep working.
+
+
 ## 🛠️ v1.4.14 -- 2026-12-07
 ### Logging
 - 🧾 One log file per run: the default is now `OUT/logs/MonopogenLite.<subcommand>[.chrN].<YYYYMMDD-HHMMSS>.log` (e.g. `MonopogenLite.germline.chr1.20261207-143000.log`). Previously all 23 germline array tasks of a study wrote to the same `OUT/MonopogenLite.YYYYMMDD.log`, so their lines were mixed. `--logfile` still overrides the default.
