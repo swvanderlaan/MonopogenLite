@@ -2,6 +2,15 @@
 
 All notable changes to `MonopogenLite` will be documented in this file.
 
+## 🛠️ v1.4.14 -- 2026-12-07
+### Logging
+- 🧾 One log file per run: the default is now `OUT/logs/MonopogenLite.<subcommand>[.chrN].<YYYYMMDD-HHMMSS>.log` (e.g. `MonopogenLite.germline.chr1.20261207-143000.log`). Previously all 23 germline array tasks of a study wrote to the same `OUT/MonopogenLite.YYYYMMDD.log`, so their lines were mixed. `--logfile` still overrides the default.
+- 🧾 Every germline job writes its full output (bcftools, Beagle progress, the "skipping Beagle" message, start and end time) to its own log, `OUT/logs/jobs/runGermline_<region>.log`. The main log gets one line when a job starts and one when it ends, with its duration; for a failed job also the last 20 lines of its job log. Previously the output of a successful job was discarded. The new `run_job()` in `MonopogenLite.py` replaces `runCMD()` in `germline.py` (kept as comments while testing) and runs the job script without `shell=True`.
+- 🧾 All messages go through the shared logger, so they reach both the screen (the SLURM `.out` file) and the log file. Errors that used to be `print("ERROR: ...")` + `sys.exit(1)` now use `fail()`; `--debug` messages are logged at DEBUG level, which is only shown with `--debug`.
+- 🧾 Each run starts by logging the version, the full command line and the log file. An unexpected error is logged with its traceback (also in the log file) and ends the run with exit code 1. The last message is now "MonopogenLite <subcommand> finished successfully." instead of "Success! See instructions above."
+- 🧾 `germline`: The settings are logged once (also with `--norun`); the version and copyright banners are no longer printed.
+
+
 ## 🛠️ v1.4.13 -- 2026-12-07
 ### Clean-up (no change in results)
 - 🧹 `MonopogenLite.py`, `germline.py`: Removed unused imports (`glob`, `re`, `time`, `multiprocessing as mp`, `pandas`, `numpy`, `gzip`, `VariantFile`, `argparse` in `germline.py`, and the second `import pysam`) and the unused `LIB_PATH`, `PIPELINE_BASEDIR` and `CFG_DIR` globals, which pointed to folders that do not exist.

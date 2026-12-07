@@ -19,7 +19,7 @@ It has a few improvements:
 * ✅ Reproducible workflow to include a genome reference through [`refgenie`](http://refgenie.databio.org/en/latest/).
 * ✅ Reproducible workflow to include 1000G phase 3 high-coverage b38 data including 3,202 individuals.
 * ✅ Streamline code.
-* ✅ Added `--debug`, `--logfile`, `--version` flags; messages from all steps, including parallel workers, go to one log file.
+* ✅ Added `--debug`, `--logfile`, `--version` flags. Every run writes its own log file, `OUT/logs/MonopogenLite.<subcommand>[.chrN].<date-time>.log`, with the messages of all steps, including parallel workers; each germline job writes its full output (bcftools, Beagle) to `OUT/logs/jobs/`.
 * ✅ Removed hard-coding of `--platform-library`; now works with _smartseq2_ and _celseq2_, aside of _10x_ (RNA and ATAC) data.
 * ✅ Removed hard-coding of `--nthreads` for the phasing step executed through `BEAGLE`.
 * ✅ One genotype per individual: every filtered BAM gets a single read group named after its sample ID, so samples are never merged and cells never become samples.
@@ -213,7 +213,7 @@ Dr. Sander W. van der Laan has received Roche funding for unrelated work.
 
 #### 📦 Changes log
     
-    _Version:_      v1.4.13</br>
+    _Version:_      v1.4.14</br>
     _Last update:_  2026-12-07</br>
     _Changes:_      see CHANGELOG.md</br>
     _Written by:_   Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com.</br>

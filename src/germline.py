@@ -21,7 +21,7 @@ CELL_BARCODE_TAG = "CB"
 
 # Shared logger -- 2026-11-09
 # MonopogenLite.py uses the same logger name and attaches the console and --logfile handlers to it, so
-# messages from this module (BamFilter, runCMD) also reach the log file. No handlers are added here.
+# messages from this module (e.g. BamFilter) also reach the log file. No handlers are added here.
 LOGGER_NAME = "MonopogenLite"
 logger = logging.getLogger(LOGGER_NAME)
 
@@ -37,7 +37,7 @@ def print_parameters_given(args):
         if arg=="func": continue
         logger.info("--{} = [{}]".format(arg, vars(args)[arg]))
     if getattr(args, "debug", False):
-        print(f"  -- DEBUGGING: Germline after print_parameters_given()")
+        logger.debug(f"Germline after print_parameters_given()")
 
 # Disabled -- 2026-11-09: unused; it validates a tab-delimited sample list (--sample_list, --check_hard_clipped)
 # that MonopogenLite has no options for. Kept as comments while testing.
@@ -109,7 +109,7 @@ def validate_user_setting_germline(args):
                      f"columns (chr1,1,100000); this line does not: [{line.strip()}]")
 
     if getattr(args, "debug", False):
-        print(f"  -- DEBUGGING: Germline after validate_user_setting_germline()")
+        logger.debug(f"Germline after validate_user_setting_germline()")
 
 # Function to check the dependencies
 def check_dependencies(args):
@@ -120,7 +120,7 @@ def check_dependencies(args):
         # Look the program up on PATH; a missing program gives a clear error instead of a traceback -- 2026-11-09
         location_prog = shutil.which(prog)
         if args.debug:
-            print(f"DEBUGGING: {prog} = {location_prog}")
+            logger.debug(f"{prog} = {location_prog}")
         if location_prog is None:
             fail(f"Program [{prog}] cannot be found! Is the 'monopogen' environment activated?")
     # these programs are downloaded via the Monopogen github repository
@@ -128,11 +128,11 @@ def check_dependencies(args):
     for jar in jars_to_check:
         jar_path = os.path.join(args.app_path, jar)
         if args.debug:
-            print(f"DEBUGGING: Checking JAR file at {jar_path}")
+            logger.debug(f"Checking JAR file at {jar_path}")
         if not os.path.isfile(jar_path):
             fail(f"Java jar file [{jar}] cannot be found at path [{jar_path}]!")
     if args.debug:
-        print(f"  -- DEBUGGING: Germline after check_dependencies()")
+        logger.debug(f"Germline after check_dependencies()")
 
 # Function to add the chr prefix to the bam file
 def addChr(in_bam, samtools, verbose=False):
@@ -235,7 +235,7 @@ def BamFilter(myargs):
     if 'RG' in tp:
         logger.info(f"Replacing {len(tp['RG'])} upstream read group(s) with a single read group for sample {sample_id}.")
         if debug:
-            print(f"Upstream read group information: {tp['RG']}")
+            logger.debug(f"Upstream read group information: {tp['RG']}")
     else:
         logger.info(f"No read group information found; adding a read group for sample {sample_id}.")
     read_group = {'ID': sample_id, 'SM': sample_id}
@@ -339,12 +339,14 @@ def BamFilter(myargs):
 #     except KeyError:
 #         return f"ERROR: tag {tag_name} not found -- NotFound"
 
-# Function to extract the command errors if any
-def runCMD(cmd):
-    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-    if result.returncode == 0:
-        logger.info(f"Command '{cmd}' successfully run.")
-        return cmd  # Return the command that was successfully run
-    else:
-        logger.error(f"ERROR: Command '{cmd}' failed with error: {result.stderr}")
-        return None  # Handle failure case if needed
+# Disabled -- 2026-12-07: replaced by run_job() in MonopogenLite.py, which writes each job's output to its own
+# job log instead of discarding it, and runs the job script without shell=True. Kept as comments while testing.
+# # Function to extract the command errors if any
+# def runCMD(cmd):
+#     result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+#     if result.returncode == 0:
+#         logger.info(f"Command '{cmd}' successfully run.")
+#         return cmd  # Return the command that was successfully run
+#     else:
+#         logger.error(f"ERROR: Command '{cmd}' failed with error: {result.stderr}")
+#         return None  # Handle failure case if needed

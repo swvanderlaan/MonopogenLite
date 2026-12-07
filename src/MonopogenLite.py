@@ -56,7 +56,7 @@ from germline import *
 
 # Version and license information
 VERSION_NAME = 'MonopogenLite'
-VERSION = '1.4.13'
+VERSION = '1.4.14'
 VERSION_DATE = '2026-12-07'
 COPYRIGHT = 'Copyright 1979-2026. Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science.'
 COPYRIGHT_TEXT = '''
@@ -82,8 +82,10 @@ Reference: http://opensource.org.
 '''
 
 # global logger, shared with germline.py (same name, see LOGGER_NAME there) -- 2026-11-09
+# All messages go through this logger, to the screen (the SLURM .out file) and to the log file; DEBUG messages
+# only with --debug (see setup_logger()) -- 2026-12-07
 logger = logging.getLogger(LOGGER_NAME)
-logger.setLevel(logging.DEBUG)
+logger.setLevel(logging.INFO)
 if not logger.handlers:
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter(
@@ -91,22 +93,81 @@ if not logger.handlers:
     logger.addHandler(handler)
 
 # Function to optionally add file logging
-def setup_logger(logfile_path, level=logging.DEBUG):
+def setup_logger(logfile_path, level=logging.INFO):
     """
-    Add file logging to the shared logger. Safe to call more than once, e.g. as the initializer of
-    worker processes: a log file that is already attached is not attached again.
+    Add file logging to the shared logger and set its level. Safe to call more than once, e.g. as the
+    initializer of worker processes: a log file that is already attached is not attached again.
     Args:
         logfile_path (str): Path to the log file.
-        level (int): Logging level (default: logging.DEBUG).
+        level (int): Logging level: logging.INFO, or logging.DEBUG with --debug.
     """
 
+    logger.setLevel(level)
     logfile_path = os.path.abspath(logfile_path)
     if any(isinstance(h, logging.FileHandler) and h.baseFilename == logfile_path for h in logger.handlers):
         return
     handler = logging.FileHandler(logfile_path)
     handler.setFormatter(logging.Formatter('[{asctime}] {levelname:8s} {filename} {message}', style='{'))
     logger.addHandler(handler)
-    logger.setLevel(level)
+
+def default_logfile(args):
+    """
+    Return the default log file: OUT/logs/MonopogenLite.<subcommand>[.<chromosome>].<YYYYMMDD-HHMMSS>.log.
+    Every run gets its own log file: the 23 germline array tasks of a study share one --out folder, and
+    previously all wrote to the same OUT/MonopogenLite.YYYYMMDD.log -- 2026-12-07
+    Args:
+        args (argparse.Namespace): Parsed command-line arguments.
+    """
+    parts = ["MonopogenLite", args.subcommand]
+    if getattr(args, "chromosome", None):
+        chromosome = normalize_chromosome(args.chromosome)
+        # An unsupported --chromosome is reported by germline(); keep only safe characters for the file name here.
+        parts.append(f"chr{chromosome}" if chromosome else "".join(c for c in str(args.chromosome) if c.isalnum()))
+    parts.append(datetime.now().strftime("%Y%m%d-%H%M%S"))
+    return str(Path(args.out).resolve() / "logs" / (".".join(parts) + ".log"))
+
+def log_settings(args, beagle_threads):
+    """
+    Log the germline settings in effect.
+    Args:
+        args (argparse.Namespace): Parsed command-line arguments.
+        beagle_threads (int): Number of threads per Beagle run.
+    """
+    logger.info("Settings:")
+    logger.info(f"  - App path...............: {args.app_path}")
+    logger.info(f"  - Threads................: {args.nthreads} (Beagle threads per job: {beagle_threads})")
+    logger.info(f"  - Debug mode.............: {args.debug}")
+    logger.info(f"  - Verbosity..............: {args.verbose}")
+    logger.info(f"  - Output.................: {args.out}")
+    logger.info(f"  - Regions................: {args.region}")
+    logger.info(f"  - Reference..............: {args.reference}")
+    logger.info(f"  - Imputation panel.......: {args.imputation_panel}")
+
+def run_job(job):
+    """
+    Run one germline job script, with its output (Beagle progress, the 'skipping Beagle' message, start and
+    end times) written to its own job log. The main log gets one line when the job starts and one when it
+    ends, with the duration; for a failed job also the last 20 lines of the job log -- 2026-12-07
+    Previously runCMD() ran the script through the shell and discarded its output unless it failed.
+    Args:
+        job (dict): 'jobid', 'script' (path to the job script) and 'log' (path to the job log).
+    Returns:
+        bool: True if the job succeeded.
+    """
+    Path(job["log"]).parent.mkdir(parents=True, exist_ok=True)
+    logger.info(f"Job {job['jobid']} started; job log: [{job['log']}].")
+    start = datetime.now()
+    with open(job["log"], "w") as job_log:
+        result = subprocess.run(["bash", job["script"]], stdout=job_log, stderr=subprocess.STDOUT)
+    duration = str(datetime.now() - start).split(".")[0]
+    if result.returncode == 0:
+        logger.info(f"Job {job['jobid']} finished in {duration}.")
+        return True
+    with open(job["log"]) as job_log:
+        last_lines = "".join(job_log.readlines()[-20:])
+    logger.error(f"Job {job['jobid']} FAILED after {duration} (exit code {result.returncode}). "
+                 f"Last lines of [{job['log']}]:\n{last_lines}")
+    return False
 
 # Disabled -- 2026-12-07: unused; failed germline jobs are reported in germline() instead. Kept as comments while testing.
 # # Function to print errors if any exist -- 2024-08-08
@@ -223,7 +284,7 @@ def write_slurm_script(path, content, verbose=False):
     # Make the script executable.
     os.system(f'chmod +x {path}')
     if verbose:
-        print(f"  - SLURM script written to: {path}")
+        logger.info(f"  - SLURM script written to: {path}")
 
 # Function to generate bcftools command for mpileup and filtering
 def generate_bcftools_command(bam_filter, jobid, reference, out):
@@ -299,7 +360,7 @@ def generate_beagle_cmd_gt(jobid, out, imputation_vcf, chrom, beagle_threads):
 #         path = base_out / subdir
 #         path.mkdir(parents=True, exist_ok=True)
 #         if verbose:
-#             print(f"  - Created directory: {path}")
+#             logger.info(f"  - Created directory: {path}")
 
 # Disabled -- 2026-11-09: unused; germline now builds the per-chromosome BAM lists with build_chromosome_bam_list(). Kept as comments while testing.
 # # Function to read a sample list based on the region file and return a list of dicts with a "bam" key
@@ -363,9 +424,8 @@ def read_regions_for_chromosome(region_file, chromosome):
                 continue
             record = [field.strip() for field in line.split(",")]
             if len(record) not in (1, 3):
-                print(f"ERROR: Line {line_number} of the region file [{region_file}] should have 1 column (chromosome) "
+                fail(f"Line {line_number} of the region file [{region_file}] should have 1 column (chromosome) "
                       f"or 3 comma-delimited columns (chromosome,start,end): [{line}].")
-                sys.exit(1)
             if normalize_chromosome(record[0]) != chromosome:
                 continue
             if len(record) == 1:
@@ -394,9 +454,8 @@ def build_chromosome_bam_list(out, preprocess_dir, chrom_label):
                            f"[{preprocess_dir}/*/Bam/]. Delete the list to let germline rebuild it.")
     else:
         if not found:
-            print(f"ERROR: No filtered BAM files (*_{chrom_label}.filter.bam) found in [{preprocess_dir}/*/Bam/]. "
+            fail(f"No filtered BAM files (*_{chrom_label}.filter.bam) found in [{preprocess_dir}/*/Bam/]. "
                   f"Run preProcess first, or set --preprocess-dir.")
-            sys.exit(1)
         list_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = list_path.with_name(list_path.name + ".tmp")
         tmp_path.write_text("\n".join(found) + "\n")
@@ -405,8 +464,7 @@ def build_chromosome_bam_list(out, preprocess_dir, chrom_label):
         logger.info(f"Wrote the BAM list [{list_path}] with {len(found)} BAM(s) found in [{preprocess_dir}/*/Bam/].")
     missing = [bam for bam in listed if not Path(bam).is_file() or not Path(bam + ".bai").is_file()]
     if missing:
-        print(f"ERROR: {len(missing)} BAM(s) in [{list_path}] are missing or not indexed, e.g. {missing[:3]}.")
-        sys.exit(1)
+        fail(f"{len(missing)} BAM(s) in [{list_path}] are missing or not indexed, e.g. {missing[:3]}.")
     return list_path, len(listed)
 
 # Function to perform germline variant calling -- 2024-08-08
@@ -419,23 +477,22 @@ def germline(args):
 
     logger.info("Performing germline variant calling with the following arguments.")
     if args.debug:
-        print(f"  -- DEBUGGING: Germline before print_parameters_given()")
+        logger.debug(f"Germline before print_parameters_given()")
     print_parameters_given(args)
 
     logger.info("Checking existence of essential resource files.")
     if args.debug:
-        print(f"  -- DEBUGGING: Germline before validate_user_setting()")
+        logger.debug(f"Germline before validate_user_setting()")
     validate_user_setting_germline(args)
 
     logger.info("Checking dependencies.")
     if args.debug:
-        print(f"  -- DEBUGGING: Germline before check_dependencies()")
+        logger.debug(f"Germline before check_dependencies()")
     check_dependencies(args)
 
     # Create necessary directories -- 2024-09-17
     if not args.out:
-        print(f"ERROR: Output directory not specified!")
-        sys.exit(1)
+        fail(f"Output directory not specified!")
     # No longer neccessary for per region variant calling.
     #prepare_output_dirs(args.out, ['germline', 'scripts'], verbose=args.verbose)
     out_path = Path(args.out)
@@ -445,8 +502,8 @@ def germline(args):
     # Convert to expected sample dict format
     #samples = [{"sampleID": Path(bam["bam"]).stem.replace(".filter", "").replace(".bam", ""), "bam": bam["bam"]} for bam in samples]
     #if args.debug:
-        #print(f"  -- DEBUGGING: Sample list loaded with {len(samples)} samples.")
-        #print(f"  -- DEBUGGING: Sample list: {samples}")
+        #logger.debug(f"Sample list loaded with {len(samples)} samples.")
+        #logger.debug(f"Sample list: {samples}")
 
     # Select the regions of this chromosome from the region file -- 2026-11-09
     # Regions are matched on chromosome name instead of line number, so the region file may list the
@@ -454,41 +511,38 @@ def germline(args):
     # per chromosome (one job each).
     chromosome = normalize_chromosome(args.chromosome)
     if chromosome is None:
-        print(f"ERROR: --chromosome '{args.chromosome}' is not supported; use 1-22 or X, with or without 'chr'.")
-        sys.exit(1)
+        fail(f"--chromosome '{args.chromosome}' is not supported; use 1-22 or X, with or without 'chr'.")
     chrom_label = f"chr{chromosome}"
     if args.verbose:
-        print(f"  - Checking the region file [{args.region}] for {chrom_label}.")
+        logger.info(f"  - Checking the region file [{args.region}] for {chrom_label}.")
     regions = read_regions_for_chromosome(args.region, chromosome)
     if not regions:
-        print(f"ERROR: The region file [{args.region}] has no line for {chrom_label}.")
-        sys.exit(1)
+        fail(f"The region file [{args.region}] has no line for {chrom_label}.")
     logger.info(f"Found {len(regions)} region(s) for {chrom_label}: {', '.join(regions)}.")
 
     # List of filtered BAMs (one per sample) for this chromosome, built from the preProcess output -- 2026-11-09
     preprocess_dir = args.preprocess_dir or args.out
     bam_filter, N_sample = build_chromosome_bam_list(out_path, preprocess_dir, chrom_label)
     if args.verbose:
-        print(f"  - {N_sample} sample BAM(s) listed in [{bam_filter}].")
+        logger.info(f"  - {N_sample} sample BAM(s) listed in [{bam_filter}].")
 
     # check the imputation panel file
     if args.verbose:
-        print(f"  - Checking the imputation panel file: [{args.imputation_panel}].")
+        logger.info(f"  - Checking the imputation panel file: [{args.imputation_panel}].")
     imputation_vcf = Path(args.imputation_panel) / f"1kGP_high_coverage_Illumina.SNVonly_poly.filtered_AF_5e-04.norm.fixvariantid.{chrom_label}.vcf.gz"
     if not imputation_vcf.is_file():
-        print(f"ERROR: The imputation panel file [{imputation_vcf}] cannot be found!")
-        sys.exit(1)
+        fail(f"The imputation panel file [{imputation_vcf}] cannot be found!")
 
     # Beagle gets half of the threads, but at least one -- 2026-11-09
     # Renamed from nthreads_downsample: it is the number of Beagle threads, nothing is downsampled -- 2026-12-07
     beagle_threads = max(1, args.nthreads // 2)
     if args.debug:
-        print(f"  -- DEBUGGING: number of threads used: {args.nthreads}; Beagle uses {beagle_threads}.")
+        logger.debug(f"number of threads used: {args.nthreads}; Beagle uses {beagle_threads}.")
 
     joblst = []
     for jobid in regions:
         if args.verbose:
-            print(f"  - Starting germline variant calling for region {jobid}.")
+            logger.info(f"  - Starting germline variant calling for region {jobid}.")
 
         # Germline variant calling with bcftools (see generate_bcftools_command())
         # https://samtools.github.io/bcftools/bcftools.html
@@ -523,17 +577,17 @@ def germline(args):
         cmd1 = generate_bcftools_command(bam_filter, jobid, args.reference, str(out_path))
 
         if args.verbose:
-            print(f"    * germline variant calling")
+            logger.info(f"    * germline variant calling")
         if args.debug:
-            print(f"    -- DEBUGGING: Command to run: {cmd1}")
+            logger.debug(f"Command to run: {cmd1}")
 
         # germline variant phasing of genotype probabilities
         cmd3 = generate_beagle_cmd_gp(jobid, str(out_path), imputation_vcf, chrom_label, beagle_threads)
 
         if args.verbose:
-            print(f"    * germline variant phasing of genotype probabilities")
+            logger.info(f"    * germline variant phasing of genotype probabilities")
         if args.debug:
-            print(f"    -- DEBUGGING: Command to run: {cmd3}")
+            logger.debug(f"Command to run: {cmd3}")
 
         # germline variant phasing of genotypes
         # cmd5 = java + " -Xmx20g -jar " + beagle +  " gt=" +  out + "/germline/" +  jobid + ".germline.vcf"  +  " ref=" +  imputation_vcf  +  "  chrom=" + record[0]  + " out="   +  out + "/germline/" + jobid+ ".phased " + "impute=false modelscale=2 nthreads=" + nthreads_downsample + " gprobs=true niterations=0"
@@ -541,9 +595,9 @@ def germline(args):
         cmd5 = generate_beagle_cmd_gt(jobid, str(out_path), imputation_vcf, chrom_label, beagle_threads)
 
         if args.verbose:
-            print(f"    * germline variant phasing of genotypes")
+            logger.info(f"    * germline variant phasing of genotypes")
         if args.debug:
-            print(f"    -- DEBUGGING: Command to run: {cmd5}")
+            logger.debug(f"Command to run: {cmd5}")
 
         # OBSOLETE code -- 2024-09-17
         # The genotype field typically indicates whether a variant is present in an individual. For example:
@@ -596,57 +650,34 @@ def germline(args):
         required_input = {"varProb": unphased_vcf,
                           "varPhasing": f"{out_path}/monopogen_{jobid}.gp.vcf.gz"}.get(args.step)
         if required_input and not args.norun and not Path(required_input).is_file():
-            print(f"ERROR: --step {args.step} needs [{required_input}], which does not exist. Run the previous step first.")
-            sys.exit(1)
+            fail(f"--step {args.step} needs [{required_input}], which does not exist. Run the previous step first.")
         full_cmd = " && ".join(step_commands[args.step])
         if args.debug:
-            print(f"  -- DEBUGGING: The full command for region {jobid} (step {args.step}) is\n{full_cmd}.")
+            logger.debug(f"The full command for region {jobid} (step {args.step}) is\n{full_cmd}.")
 
         script_path = write_job_script(jobid, full_cmd, out_path, version=VERSION, verbose=args.verbose)
-        joblst.append(f'bash "{script_path}"')
+        # Each job writes its output to its own log in OUT/logs/jobs/ (see run_job()) -- 2026-12-07
+        joblst.append({"jobid": jobid, "script": script_path,
+                       "log": str(out_path.resolve() / "logs" / "jobs" / f"runGermline_{jobid}.log")})
 
-    # pool the shell scripts in the job list when the norun flag is not set
+    log_settings(args, beagle_threads)
+    if args.norun:
+        logger.info(f"Generated {len(joblst)} job script(s) only (--norun); the jobs are not run:")
+        for job in joblst:
+            logger.info(f"  - {job['script']}")
+        return
+
+    # Run the job scripts in a pool.
     # Each job runs Beagle with beagle_threads threads, so run only as many jobs at once as the threads allow.
-    if not args.norun:
-        with Pool(processes=max(1, min(len(joblst), args.nthreads // beagle_threads)),
-                  initializer=setup_logger, initargs=(args.logfile,)) as pool:
-            print(f"{VERSION_NAME} v{VERSION} ({VERSION_DATE}) \nMonopogenLite: SNV calling and phasing from single-cell sequencing data.")
-            print("\nSettings:")
-            print(f"  - App path...............: {args.app_path}")
-            print(f"  - Threads................: {args.nthreads} (Beagle threads per job: {beagle_threads})")
-            print(f"  - Debug mode.............: {args.debug}")
-            print(f"  - Verbosity..............: {args.verbose}")
-            print(f"  - Output.................: {args.out}")
-            print(f"  - Regions................: {args.region}")
-            print(f"  - Reference..............: {args.reference}")
-            print(f"  - Imputation panel.......: {args.imputation_panel}")
-            print(f"\nRunning the germline variant calling pipeline in a pool.")
-            print(f"> Jobs submitted:")
-            print(joblst)
-            result = pool.map(runCMD, joblst)
-        # runCMD returns None for a failed job; report it and exit with an error so SLURM marks the job as failed -- 2026-11-09
-        failed_jobs = [job for job, res in zip(joblst, result) if res is None]
-        if failed_jobs:
-            logger.error(f"{len(failed_jobs)} of {len(joblst)} job(s) failed: {failed_jobs}")
-            sys.exit(1)
-        print(f"\nAll jobs submitted and run.")
-        print(f"{VERSION_NAME} v{VERSION}. {COPYRIGHT}\n")
-    else:
-        print(f"{VERSION_NAME} v{VERSION} ({VERSION_DATE}) \nMonopogenLite: SNV calling and phasing from single-cell sequencing data.")
-        print("\nSettings:")
-        print(f"  - App path...............: {args.app_path}")
-        print(f"  - Threads................: {args.nthreads} (Beagle threads per job: {beagle_threads})")
-        print(f"  - Debug mode.............: {args.debug}")
-        print(f"  - Verbosity..............: {args.verbose}")
-        print(f"  - Output.................: {args.out}")
-        print(f"  - Regions................: {args.region}")
-        print(f"  - Reference..............: {args.reference}")
-        print(f"  - Imputation panel.......: {args.imputation_panel}")
-        print(f"\nGenerated the job scripts only. The jobs will not be run.")
-        print(f"> Jobs generated:")
-        print(joblst)
-        print(f"\nExiting.")
-        print(f"{VERSION_NAME} v{VERSION}. {COPYRIGHT}\n")
+    logger.info(f"Running {len(joblst)} job(s) for {chrom_label}.")
+    with Pool(processes=max(1, min(len(joblst), args.nthreads // beagle_threads)),
+              initializer=setup_logger, initargs=(args.logfile, args.log_level)) as pool:
+        result = pool.map(run_job, joblst)
+    # Report failed jobs and exit with an error so SLURM marks the task as failed -- 2026-11-09
+    failed_jobs = [job["jobid"] for job, ok in zip(joblst, result) if not ok]
+    if failed_jobs:
+        fail(f"{len(failed_jobs)} of {len(joblst)} job(s) failed: {', '.join(failed_jobs)}. See the job logs in [{out_path.resolve() / 'logs' / 'jobs'}].")
+    logger.info(f"All {len(joblst)} job(s) for {chrom_label} finished.")
 
 # Added by Teresa with help of ClaudeAI (09-11-26).
 def resolve_contig(bam, chrom):
@@ -785,20 +816,17 @@ def preProcess(args):
     # UMI collapsing needs a UMI tag and a cell barcode tag in the BAM; SmartSeq2 has no UMIs and
     # CEL-Seq2 pipelines keep the UMI in the read name, so stop before doing any work -- 2026-11-09
     if args.umi_collapse and args.platform_library != "10x":
-        print(f"ERROR: --umi-collapse is only supported with --platform-library 10x (got '{args.platform_library}'). "
+        fail(f"--umi-collapse is only supported with --platform-library 10x (got '{args.platform_library}'). "
               f"SmartSeq2 has no UMIs and CEL-Seq2 stores the UMI in the read name, not in a BAM tag.")
-        sys.exit(1)
 
     if not os.path.isfile(args.bamFile):
-        print(f"ERROR: The list of bam file(s) '{args.bamFile}' cannot be found!")
-        sys.exit(1)
+        fail(f"The list of bam file(s) '{args.bamFile}' cannot be found!")
 
     # Create necessary directories -- 2024-09-17
     if args.verbose:
-        print(f"\n> Checking the existence of the necessary output directories. If they do not exist, they will be created.")
+        logger.info(f"> Checking the existence of the necessary output directories. If they do not exist, they will be created.")
     if not args.out:
-        print(f"ERROR: Output directory not specified!")
-        sys.exit(1)
+        fail(f"Output directory not specified!")
     # The empty preprocess/ and scripts/ folders are no longer created; nothing uses them. BamFilter() creates OUT/Bam -- 2026-12-07
     # prepare_output_dirs(args.out, ['preprocess', 'scripts'], verbose=args.verbose)
     Path(args.out).mkdir(parents=True, exist_ok=True)
@@ -806,25 +834,22 @@ def preProcess(args):
     sample = []
     # Check the existence of the bam files -- 2024-09-17
     if args.verbose:
-        print(f"> Checking the existence of the bam files.")
+        logger.info(f"> Checking the existence of the bam files.")
     with open(args.bamFile) as f_in:
         for line in f_in:
             record = line.strip().split(",")
             sample.append(record[0])
             if args.verbose:
-                print(f"> Checking sample {record[0]}")
+                logger.info(f"> Checking sample {record[0]}")
             logger.debug("Checking sample {}".format(record[0]))
             if len(record) != 2:
-                print(f"ERROR: Line with sample name '{record[0]}' does not have exactly 2 comma-delimited columns!")
-                sys.exit(1)
+                fail(f"Line with sample name '{record[0]}' does not have exactly 2 comma-delimited columns!")
             bam_path = Path(record[1])
             if not bam_path.is_file():
-                print(f"ERROR: BAM file '{record[1]}' cannot be found!")
-                sys.exit(1)
+                fail(f"BAM file '{record[1]}' cannot be found!")
             # Accept both index conventions: file.bam.bai and file.bai -- 2026-11-09
             if not Path(str(bam_path) + ".bai").is_file() and not bam_path.with_suffix(".bai").is_file():
-                print(f"ERROR: BAM index for '{record[1]}' is missing (looked for '{bam_path}.bai' and '{bam_path.with_suffix('.bai')}')!")
-                sys.exit(1)
+                fail(f"BAM index for '{record[1]}' is missing (looked for '{bam_path}.bai' and '{bam_path.with_suffix('.bai')}')!")
 
     # Handle UMI collapse and UMI tag -- 2024-09-18
     if args.umi_collapse:
@@ -843,14 +868,14 @@ def preProcess(args):
         for line in f_in:
             record = line.strip().split(",")
             if args.verbose:
-                print(f"> PreProcessing sample {record[0]}")
+                logger.info(f"> PreProcessing sample {record[0]}")
             logger.debug("PreProcessing sample {}".format(record[0]))
             # Process chromosome 1-22 -- 2024-09-16
             if args.verbose:
-                print(f"  - Processing chromosomes 1-22, X...")
+                logger.info(f"  - Processing chromosomes 1-22, X...")
             for chrom in range(1, 23):
                 if args.debug:
-                    print(f"  -- DEBUGGING: chromosome [{chrom}]")
+                    logger.debug(f"chromosome [{chrom}]")
                 para_single = dict(
                     chrom="chr" + str(chrom), # Add the chromosome number to the chromosome name, make strings of the numbers
                     out=str(Path(args.out)),
@@ -886,7 +911,7 @@ def preProcess(args):
             # Process chromosome X -- 2024-09-17
             for chrom in ["X"]:
                 if args.debug:
-                    print(f"  -- DEBUGGING: chromosome [{chrom}]")
+                    logger.debug(f"chromosome [{chrom}]")
                 para_single = dict(
                     chrom="chr" + chrom, # Add the chromosome number to the chromosome name
                     out=str(Path(args.out)),
@@ -932,11 +957,11 @@ def preProcess(args):
     # Kept as comments while testing.
     # # Create bam file list for chromosomes 1-22, X
     # if args.verbose:
-    #     print(f"> Creating the bam file list for each chromosome, 1-22, X.")
+    #     logger.info(f"> Creating the bam file list for each chromosome, 1-22, X.")
     # out_path = Path(args.out)
     # for chr in list(range(1, 23)) + ["X"]:
     #     if args.debug:
-    #         print(f"  -- DEBUGGING: chromosome [{chr}]")
+    #         logger.debug(f"chromosome [{chr}]")
     #     bamlist_path = out_path / "Bam" / f"chr{chr}.filter.bam.lst"
     #     with bamlist_path.open("w") as bamlist:
     #         for s in sample:
@@ -971,7 +996,7 @@ python MonopogenLite.py germline --help\n\n
 
     # Add --logfile argument to the main parser BEFORE subparsers
     parser.add_argument('--logfile', required=False,
-                        help="Optional log file path. If not provided, logs will be saved to OUTDIR/MonopogenLite.YYYYMMDD.log")
+                        help="Optional log file path. Default: OUT/logs/MonopogenLite.<subcommand>[.chrN].YYYYMMDD-HHMMSS.log, one per run.")
 
     # Create a subparser object for subcommands (e.g., preProcess, germline)
     subparsers = parser.add_subparsers(title='Subcommands', dest="subcommand", help="Choose one of the available subcommands.")
@@ -1083,19 +1108,16 @@ python MonopogenLite.py germline --help\n\n
         sys.exit(1)
 
     # Setup file logging (before subcommand logic)
-    today_str = datetime.today().strftime("%Y%m%d")
-    resolved_out = str(Path(args.out).resolve() if hasattr(args, 'out') and args.out else Path(".").resolve())
-    default_logfile = str(Path(resolved_out) / f"MonopogenLite.{today_str}.log")
-    logfile_path = args.logfile or default_logfile
-    # Ensure log directory exists
-    if logfile_path:
-        Path(logfile_path).parent.mkdir(parents=True, exist_ok=True)
-
-    setup_logger(logfile_path)
-    # Kept in args so worker processes can attach the same log file (see the Pool initializers) -- 2026-11-09
+    # One log file per run by default, in OUT/logs/ (see default_logfile()) -- 2026-12-07
+    logfile_path = args.logfile or default_logfile(args)
+    Path(logfile_path).parent.mkdir(parents=True, exist_ok=True)
+    # Kept in args so worker processes can attach the same log file at the same level (see the Pool initializers) -- 2026-11-09
+    args.log_level = logging.DEBUG if getattr(args, "debug", False) else logging.INFO
+    setup_logger(logfile_path, args.log_level)
     args.logfile = logfile_path
-    if getattr(args, "verbose", False):
-        print(f"> Log file set to: {logfile_path}")
+    logger.info(f"{VERSION_NAME} v{VERSION} ({VERSION_DATE}) {args.subcommand}")
+    logger.info(f"Command: {shlex.join(sys.argv)}")
+    logger.info(f"Log file: {logfile_path}")
 
     # Log tool versions if verbose
     if getattr(args, "verbose", False):
@@ -1105,7 +1127,7 @@ python MonopogenLite.py germline --help\n\n
     global samtools, bcftools, vcftools, bgzip, java, beagle
 
     # Execute the shell command to find the location of samtools, bcftools, vcftools, bgzip, and java
-    print(f"Checking the existence of the necessary tools.")
+    logger.info("Checking the existence of the necessary tools.")
     # samtools
     try:
         location_samtools = subprocess.check_output(['which', 'samtools']).strip().decode('utf-8')
@@ -1113,65 +1135,71 @@ python MonopogenLite.py germline --help\n\n
         # location = subprocess.check_output(['where', 'samtools']).strip().decode('utf-8')
         samtools = os.path.abspath(location_samtools)
         if args.verbose:
-            print(f"> samtools location:", samtools)
+            logger.info(f"samtools location: {samtools}")
         if args.debug:
-            print(f"> samtools version:", subprocess.check_output([samtools, '--version']).strip().decode('utf-8'))
+            logger.debug(f"samtools version: {subprocess.check_output([samtools, '--version']).strip().decode('utf-8')}")
     except subprocess.CalledProcessError:
-        print("ERROR: [samtools] not found.")
+        logger.error("[samtools] not found.")
     # bcftools
     try:
         location_bcftools = subprocess.check_output(['which', 'bcftools']).strip().decode('utf-8')
         bcftools = os.path.abspath(location_bcftools)
         if args.verbose:
-            print(f"> bcftools location:", bcftools)
+            logger.info(f"bcftools location: {bcftools}")
         if args.debug:
-            print(f"> bcftools version:", subprocess.check_output([bcftools, '--version']).strip().decode('utf-8'))
+            logger.debug(f"bcftools version: {subprocess.check_output([bcftools, '--version']).strip().decode('utf-8')}")
     except subprocess.CalledProcessError:
-        print("ERROR: [bcftools] not found.")
+        logger.error("[bcftools] not found.")
     # vcftools
     try:
         location_vcftools = subprocess.check_output(['which', 'vcftools']).strip().decode('utf-8')
         vcftools = os.path.abspath(location_vcftools)
         if args.verbose:
-            print(f"> vcftools location:", vcftools)
+            logger.info(f"vcftools location: {vcftools}")
         if args.debug:
-            print(f"> vcftools version:", subprocess.check_output([vcftools, '--version']).strip().decode('utf-8'))
+            logger.debug(f"vcftools version: {subprocess.check_output([vcftools, '--version']).strip().decode('utf-8')}")
     except subprocess.CalledProcessError:
-        print("ERROR: [vcftools] not found.")
+        logger.error("[vcftools] not found.")
     # bgzip
     try:
         location_bgzip = subprocess.check_output(['which', 'bgzip']).strip().decode('utf-8')
         bgzip = os.path.abspath(location_bgzip)
         if args.verbose:
-            print(f"> bgzip location:", bgzip)
+            logger.info(f"bgzip location: {bgzip}")
         if args.debug:
-            print(f"> bgzip version:", subprocess.check_output([bgzip, '--version']).strip().decode('utf-8'))
+            logger.debug(f"bgzip version: {subprocess.check_output([bgzip, '--version']).strip().decode('utf-8')}")
     except subprocess.CalledProcessError:
-        print("ERROR: [bgzip] not found.")
+        logger.error("[bgzip] not found.")
     # java
     try:
         location_java = subprocess.check_output(['which', 'java']).strip().decode('utf-8')
         java = os.path.abspath(location_java)
         if args.verbose:
-            print(f"> java location:", java)
+            logger.info(f"java location: {java}")
         if args.debug:
-            print(f"> java version:", subprocess.check_output([java, '-version']).strip().decode('utf-8'))
+            logger.debug(f"java version: {subprocess.check_output([java, '-version']).strip().decode('utf-8')}")
     except subprocess.CalledProcessError:
-        print("ERROR: [java] not found.")
+        logger.error("[java] not found.")
 
     # beagle
     location_beagle = str(Path(args.app_path).resolve() / "beagle.jar")
     beagle = str(Path(location_beagle).resolve())
     if args.verbose:
-        print(f"> beagle location:", location_beagle)
+        logger.info(f"beagle location: {location_beagle}")
     if not Path(beagle).is_file():
-        print(f"ERROR: Beagle jar not found at expected path: {beagle}")
-        sys.exit(1)
+        fail(f"Beagle jar not found at expected path: {beagle}")
 
     # Execute the corresponding function for the subcommand
-    args.func(args)
+    # An unexpected error is logged with its traceback (also in the log file) and ends the run with exit code 1 -- 2026-12-07
+    try:
+        args.func(args)
+    except SystemExit:
+        raise
+    except Exception:
+        logger.exception(f"{VERSION_NAME} {args.subcommand} stopped with an unexpected error.")
+        sys.exit(1)
 
-    logger.info("Success! See instructions above.")
+    logger.info(f"{VERSION_NAME} {args.subcommand} finished successfully.")
 
 # Main function -- 2024-08-08
 if __name__ == "__main__":
