@@ -227,8 +227,8 @@ Dr. Sander W. van der Laan has received Roche funding for unrelated work.
 
 #### 📦 Changes log
     
-    _Version:_      v1.4.21</br>
-    _Last update:_  2026-12-07</br>
+    _Version:_      v1.4.22</br>
+    _Last update:_  2026-12-14</br>
     _Changes:_      see CHANGELOG.md</br>
     _Written by:_   Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com.</br>
     _Contributors:_ Damian Ulrich; Teresa Jhee.

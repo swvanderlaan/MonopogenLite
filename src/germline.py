@@ -200,8 +200,9 @@ def BamFilter(myargs):
     max_mismatch = myargs.get("max_mismatch")
 
     # Get the platform library information
-    if verbose:
-        logger.info(f"Platform library: {myargs.get('platform_library')}; platform (PL) is assumed ILLUMINA.")
+    # The library prep and PL are logged below, after the read groups of the input BAM are read -- 2026-12-14
+    # if verbose:
+    #     logger.info(f"Platform library: {myargs.get('platform_library')}; platform (PL) is assumed ILLUMINA.")
     platform_library = myargs.get("platform_library")
 
     # Add option to filter reads by length
@@ -252,9 +253,23 @@ def BamFilter(myargs):
             logger.debug(f"Upstream read group information: {tp['RG']}")
     else:
         logger.info(f"No read group information found; adding a read group for sample {sample_id}.")
-    read_group = {'ID': sample_id, 'SM': sample_id}
+    # PL is the sequencing platform; 10x, SmartSeq2 and CEL-Seq2 are library preps. Keep the PL of the upstream
+    # read groups when they have one (CellRanger writes PL:ILLUMINA); otherwise assume ILLUMINA. Every library
+    # prep gets a PL now (was only 10x). bcftools uses SM to tell samples apart, not PL: genotypes do not change -- 2026-12-14
+    upstream_pl = sorted({str(rg['PL']) for rg in tp.get('RG', []) if rg.get('PL')})
+    if upstream_pl:
+        platform = upstream_pl[0]
+        logger.info(f"Library prep: {platform_library}; PL = {platform} (from the upstream read group).")
+        if len(upstream_pl) > 1:
+            logger.warning(f"The upstream read groups have more than one PL ({', '.join(upstream_pl)}); using {platform}.")
+    else:
+        platform = "ILLUMINA"
+        logger.info(f"Library prep: {platform_library}; PL = ILLUMINA (sequencing platform was not recorded; assumed ILLUMINA).")
+    read_group = {'ID': sample_id, 'SM': sample_id, 'PL': platform}
+    # read_group = {'ID': sample_id, 'SM': sample_id, 'PL': "ILLUMINA"}
     if platform_library == "10x":
-        read_group.update({'LB': sample_id, 'PU': sample_id, 'PL': "ILLUMINA"})
+        read_group.update({'LB': sample_id, 'PU': sample_id})
+        # read_group.update({'LB': sample_id, 'PU': sample_id, 'PL': "ILLUMINA"})
     elif platform_library not in ["smartseq2", "celseq2"]:
         logger.warning(f"Unknown platform_library: {platform_library} -- using minimal read group fields.")
     tp['RG'] = [read_group]

@@ -2,6 +2,11 @@
 
 All notable changes to `MonopogenLite` will be documented in this file.
 
+## 🛠️ v1.4.22 -- 2026-12-14
+### Read group and log message
+- 🧾 The preProcess log said "Platform library: celseq2; platform (PL) is assumed ILLUMINA", which read as if Illumina owns the method. 10x, SmartSeq2 and CEL-Seq2 are library preps; the read-group field PL is the sequencing platform. Now: "Library prep: celseq2; PL = assumed ILLUMINA (sequencing platform was not recorded)."
+- 🔧 The filtered BAMs get `PL=ILLUMINA` for every library prep (was only for 10x), so the message is true for all three; 10x still also gets `LB` and `PU`. bcftools tells samples apart by `SM`, not `PL`: genotypes do not change. `--platform-library` help updated.
+
 ## 🛠️ v1.4.21 -- 2026-12-07
 ### Personal data and repository clean-up
 - 🔒 No personal mail address in the repository any more: removed from the `#SBATCH` headers of `src/runGermline.sh` (v1.3.1) and `src/runPreprocess.sh` (v1.2.9), and as default of `src/variant_ref_create.sh` (v1.0.9) and `src/variant_ref_checker_submit.sh` (v1.0.4). Give `--mail-user=<your-email>` to `sbatch`, or set `MAIL_USER` (or `--mailuser`) for the scripts that submit jobs themselves. These scripts, and `src/makediploidmalesX_submit.sh` (v1.1.9), only ask SLURM for mail when an address is given; an empty `--mail-user` was an error.

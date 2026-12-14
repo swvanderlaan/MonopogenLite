@@ -59,8 +59,8 @@ from germline import *
 
 # Version and license information
 VERSION_NAME = 'MonopogenLite'
-VERSION = '1.4.21'
-VERSION_DATE = '2026-12-07'
+VERSION = '1.4.22'
+VERSION_DATE = '2026-12-14'
 COPYRIGHT = 'Copyright 1979-2026. Jinzhuang Dou | jdou1 [at] mdanderson [dot] org; Sander W. van der Laan | s.w.vanderlaan [at] gmail [dot] com | https://vanderlaanand.science.'
 COPYRIGHT_TEXT = '''
 The MIT License (MIT).
@@ -1269,7 +1269,7 @@ python MonopogenLite.py germline --help\n\n
                                         "Use 'smartseq2' for SmartSeq2/STARsolo full-length RNA-seq. "
                                         "Use 'celseq2' for CEL-Seq2 (e.g. bowtie2-based pipelines). "
                                         "It does not change the read filtering: it sets the read group fields of the filtered BAMs "
-                                        "(10x adds LB, PU and PL=ILLUMINA) and where --umi-collapse finds the UMI (10x: BAM tag; "
+                                        "(PL=ILLUMINA for all; 10x also adds LB and PU) and where --umi-collapse finds the UMI (10x: BAM tag; "
                                         "celseq2: read name; smartseq2: not allowed)."
                                     ))
     parser_preProcess.add_argument('--min-read-length', required=False, type=int, default=30,
