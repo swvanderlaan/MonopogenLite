@@ -4,8 +4,8 @@ All notable changes to `MonopogenLite` will be documented in this file.
 
 ## 🛠️ v1.4.22 -- 2026-12-14
 ### Read group and log message
-- 🧾 The preProcess log said "Platform library: celseq2; platform (PL) is assumed ILLUMINA", which read as if Illumina owns the method. 10x, SmartSeq2 and CEL-Seq2 are library preps; the read-group field PL is the sequencing platform. Now: "Library prep: celseq2; PL = assumed ILLUMINA (sequencing platform was not recorded)."
-- 🔧 The filtered BAMs get `PL=ILLUMINA` for every library prep (was only for 10x), so the message is true for all three; 10x still also gets `LB` and `PU`. bcftools tells samples apart by `SM`, not `PL`: genotypes do not change. `--platform-library` help updated.
+- 🧾 The preProcess log said "Platform library: celseq2; platform (PL) is assumed ILLUMINA", which read as if Illumina owns the method. 10x, SmartSeq2 and CEL-Seq2 are library preps; the read-group field PL is the sequencing platform. The message now depends on the input BAM: "Library prep: 10x; PL = ILLUMINA (from the upstream read group)." when its read groups have a PL (CellRanger writes one), else "Library prep: celseq2; PL = ILLUMINA (sequencing platform was not recorded; assumed ILLUMINA)." It is logged always, next to the read-group message (was only with --verbose). A warning if the upstream read groups have different PLs.
+- 🔧 The filtered BAMs get a PL for every library prep (was only 10x): the upstream PL when there is one, else ILLUMINA. 10x still also gets `LB` and `PU`. bcftools tells samples apart by `SM`, not `PL`: genotypes do not change. `--platform-library` help updated.
 
 ## 🛠️ v1.4.21 -- 2026-12-07
 ### Personal data and repository clean-up

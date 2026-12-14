@@ -1269,7 +1269,7 @@ python MonopogenLite.py germline --help\n\n
                                         "Use 'smartseq2' for SmartSeq2/STARsolo full-length RNA-seq. "
                                         "Use 'celseq2' for CEL-Seq2 (e.g. bowtie2-based pipelines). "
                                         "It does not change the read filtering: it sets the read group fields of the filtered BAMs "
-                                        "(PL=ILLUMINA for all; 10x also adds LB and PU) and where --umi-collapse finds the UMI (10x: BAM tag; "
+                                        "(PL from the input BAM, else ILLUMINA; 10x also adds LB and PU) and where --umi-collapse finds the UMI (10x: BAM tag; "
                                         "celseq2: read name; smartseq2: not allowed)."
                                     ))
     parser_preProcess.add_argument('--min-read-length', required=False, type=int, default=30,
